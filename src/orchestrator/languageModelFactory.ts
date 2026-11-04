@@ -36,7 +36,7 @@ export function createLanguageModel(config: LanguageModelConfig): LanguageModel 
         baseURL: optionalSetting(config.baseURL),
         apiKey: optionalSetting(config.apiKey),
       }).responses(config.model);
-    case "anthropic":
+    case "anthropic-messages":
       return createAnthropic({
         baseURL: optionalSetting(config.baseURL),
         apiKey: optionalSetting(config.apiKey),

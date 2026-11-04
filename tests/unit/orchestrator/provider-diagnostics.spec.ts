@@ -72,7 +72,7 @@ describe("provider diagnostics", () => {
     await expect(
       listProviderModels(
         profile({
-          kind: "anthropic",
+          kind: "anthropic-messages",
           baseURL: "https://anthropic-proxy.example.test/v1/",
         }),
         { fetch: fetchMock },

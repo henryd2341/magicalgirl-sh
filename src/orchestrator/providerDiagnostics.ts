@@ -127,11 +127,11 @@ function createModelsRequestConfig(
         baseURL: profile.baseURL.trim() || "https://api.openai.com/v1",
         headers: { Authorization: `Bearer ${apiKey}` },
       };
-    case "anthropic":
+    case "anthropic-messages":
       if (!apiKey) {
         return toErrorResult(
           "missing_config",
-          "Anthropic API Key is required before listing models.",
+          "Anthropic Messages API Key is required before listing models.",
         );
       }
       return {

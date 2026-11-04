@@ -218,8 +218,8 @@ describe("provider settings profiles", () => {
       streamingEnabled: true,
     });
     await repository.addProfile({
-      name: "Anthropic",
-      kind: "anthropic",
+      name: "Anthropic Messages",
+      kind: "anthropic-messages",
       baseURL: " https://proxy.example.test/v1 ",
       model: "claude-test",
       apiKey: "anthropic-secret",
@@ -237,14 +237,14 @@ describe("provider settings profiles", () => {
         }),
         expect.objectContaining({
           id: "profile-anthropic",
-          kind: "anthropic",
+          kind: "anthropic-messages",
           baseURL: "https://proxy.example.test/v1",
         }),
       ]),
     });
   });
 
-  it.each(["openai-responses", "anthropic"] as const)(
+  it.each(["openai-responses", "anthropic-messages"] as const)(
     "requires API key for %s while allowing an empty Base URL",
     async (kind) => {
       const repository = new InMemoryProviderSettingsRepository({

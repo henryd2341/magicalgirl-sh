@@ -64,7 +64,7 @@ const baseURLPlaceholder = computed(() => {
   switch (form.kind) {
     case "openai-responses":
       return "官方默认：https://api.openai.com/v1";
-    case "anthropic":
+    case "anthropic-messages":
       return "官方默认：https://api.anthropic.com/v1";
     case "deepseek":
       return "官方默认：https://api.deepseek.com/v1";
@@ -358,7 +358,7 @@ watch(
               <option value="openai-compatible">OpenAI-compatible</option>
               <option value="deepseek">DeepSeek</option>
               <option value="openai-responses">OpenAI Responses</option>
-              <option value="anthropic">Anthropic</option>
+              <option value="anthropic-messages">Anthropic Messages</option>
             </select>
           </label>
         </div>

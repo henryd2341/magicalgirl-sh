@@ -81,7 +81,7 @@ export class AiSdkProviderClient implements ProviderClient {
           : undefined;
 
     const hasThinking = thinkingType !== undefined;
-    const supportsEffort = providerKind !== "anthropic";
+    const supportsEffort = providerKind !== "anthropic-messages";
     const hasEffort =
       supportsEffort && eff !== undefined && eff !== "none";
 

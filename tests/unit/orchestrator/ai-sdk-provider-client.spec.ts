@@ -275,7 +275,7 @@ describe("AiSdkProviderClient", () => {
     );
   });
 
-  it("routes non-streaming Anthropic profiles through the Messages provider", async () => {
+  it("routes non-streaming Anthropic Messages profiles through the Messages provider", async () => {
     aiSdkMocks.generateText.mockResolvedValue({
       text: "Claude response",
       finishReason: "stop",
@@ -287,8 +287,8 @@ describe("AiSdkProviderClient", () => {
     aiSdkMocks.createAnthropic.mockReturnValue(anthropic);
 
     const client = new AiSdkProviderClient({
-      providerKind: "anthropic",
-      providerName: "Anthropic",
+      providerKind: "anthropic-messages",
+      providerName: "Anthropic Messages",
       baseURL: "https://proxy.example.test/v1",
       model: "claude-test",
       apiKey: "anthropic-secret",
@@ -341,7 +341,7 @@ describe("AiSdkProviderClient", () => {
         getToolProfile: vi.fn().mockResolvedValue({
           id: "tool-anthropic",
           name: "Tool Anthropic",
-          kind: "anthropic",
+          kind: "anthropic-messages",
           baseURL: "",
           model: "claude-tool",
           apiKey: "tool-secret",

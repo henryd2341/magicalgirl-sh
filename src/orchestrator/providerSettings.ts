@@ -20,7 +20,7 @@ export type ProviderProfileKind =
   | "openai-compatible"
   | "deepseek"
   | "openai-responses"
-  | "anthropic";
+  | "anthropic-messages";
 
 export interface ProviderProfile {
   id: string;
@@ -739,14 +739,14 @@ export async function createConfiguredProviderClient(
   if (
     (profile.kind === "deepseek" ||
       profile.kind === "openai-responses" ||
-      profile.kind === "anthropic") &&
+      profile.kind === "anthropic-messages") &&
     !profile.apiKey?.trim()
   ) {
     const providerLabel =
       profile.kind === "openai-responses"
         ? "OpenAI Responses"
-        : profile.kind === "anthropic"
-          ? "Anthropic"
+        : profile.kind === "anthropic-messages"
+          ? "Anthropic Messages"
           : "DeepSeek";
     throw new Error(
       `[PROVIDER_SETTINGS_INVALID] ${providerLabel} provider requires API Key.`,

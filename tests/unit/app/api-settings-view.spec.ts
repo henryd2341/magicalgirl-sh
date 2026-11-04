@@ -21,8 +21,10 @@ describe("API settings provider controls", () => {
     const kindSelect = screen.getByLabelText("Provider 类型");
     expect(screen.getByRole("option", { name: "OpenAI Responses" }))
       .toBeInTheDocument();
-    expect(screen.getByRole("option", { name: "Anthropic" }))
-      .toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "Anthropic Messages" }))
+      .toHaveValue("anthropic-messages");
+    expect(screen.queryByRole("option", { name: "Anthropic", exact: true }))
+      .not.toBeInTheDocument();
 
     await fireEvent.update(kindSelect, "openai-responses");
     expect(screen.getByLabelText("Reasoning Effort")).toBeInTheDocument();
@@ -34,7 +36,7 @@ describe("API settings provider controls", () => {
       "官方默认：https://api.openai.com/v1",
     );
 
-    await fireEvent.update(kindSelect, "anthropic");
+    await fireEvent.update(kindSelect, "anthropic-messages");
     expect(screen.queryByLabelText("Reasoning Effort")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("深度思考 (Thinking)"))
       .not.toBeInTheDocument();
