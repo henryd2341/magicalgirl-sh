@@ -45,6 +45,7 @@ export interface CreateBattleSummaryMessageInput {
 }
 
 export interface CreateContextSummaryMessageInput {
+  hiddenMessageIds?: string[];
   id: string;
   content: string;
   createdAt: string;
@@ -233,7 +234,7 @@ export class ChatMessageService {
       created_at: input.createdAt,
     };
 
-    await this.repository.save(message);
+    await this.repository.commitSummary(message, input.hiddenMessageIds ?? []);
     return message;
   }
 

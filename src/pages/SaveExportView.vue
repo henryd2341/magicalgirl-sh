@@ -228,14 +228,16 @@ async function restoreSlot(slot: SaveSlotRecord) {
   errorMessage.value = null;
   lastRestore.value = null;
 
+  let committed = false;
   try {
     const result = await restoreFullSaveSlot({
       client: persistenceClient,
       slotId: slot.id,
     });
+    committed = true;
     await chatStore.configurePersistence({ client: persistenceClient });
     await chatStore.refreshMessages({ replaceHistory: true });
-    await sessionStore.restoreFromCheckpointSnapshot(result.checkpoint);
+    await sessionStore.reloadCommittedCheckpointSnapshot(result.checkpoint, persistenceClient);
     lastRestore.value = {
       slotId: result.slotId,
       checkpointId: result.checkpoint.id,
@@ -244,6 +246,7 @@ async function restoreSlot(slot: SaveSlotRecord) {
     router.push({ name: "game" });
   } catch (error) {
     errorMessage.value =
+      committed ? "存档已恢复，但界面刷新失败。请刷新页面读取已保存的进度。" :
       error instanceof Error ? error.message : "从槽位恢复失败。";
   } finally {
     isRestoringSlotId.value = null;

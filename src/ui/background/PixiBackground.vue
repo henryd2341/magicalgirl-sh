@@ -3,48 +3,30 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from "vue";
-import { PixiEffects } from "./pixiEffects";
+import { ref, watch } from "vue";
+import { pixiEnabled, pixiBlur, theme } from "@/composables/displayPreferences";
+import type { PixiEffects } from "./pixiEffects";
 
 const canvasHost = ref<HTMLDivElement>();
 
-let effects: PixiEffects | null = null;
-
-function getColorScheme(): "e-girl" | "kidcore" | "pastel-brutalism" {
-  const theme = document.documentElement.dataset.theme;
-  if (theme === "kidcore") return "kidcore";
-  if (theme === "pastel-brutalism") return "pastel-brutalism";
-  return "e-girl";
-}
-
-function onThemeChange() {
-  if (!effects) return;
-  effects.destroy();
-  mountEffects();
-}
-
-async function mountEffects() {
-  if (!canvasHost.value) return;
-  effects = new PixiEffects();
+watch([canvasHost, pixiEnabled, pixiBlur, theme], async ([host, enabled, blur, colorScheme], _, onCleanup) => {
+  if (!host || !enabled) return;
+  let cancelled = false;
+  let effects: PixiEffects | undefined;
+  onCleanup(() => {
+    cancelled = true;
+    effects?.destroy();
+  });
   try {
-    await effects.init({
-      container: canvasHost.value,
-      colorScheme: getColorScheme(),
-    });
-  } catch {
-    console.warn("PixiJS background failed to initialize, using CSS fallback.");
+    const { PixiEffects } = await import("./pixiEffects");
+    if (cancelled) return;
+    effects = new PixiEffects();
+    await effects.init({ container: host, colorScheme, blur });
+  } catch (error) {
+    effects?.destroy();
+    console.warn("背景特效无法启动。", error);
   }
-}
-
-onMounted(() => {
-  mountEffects();
-  window.addEventListener("mg-theme-change", onThemeChange);
-});
-
-onUnmounted(() => {
-  window.removeEventListener("mg-theme-change", onThemeChange);
-  effects?.destroy();
-});
+}, { flush: "post" });
 </script>
 
 <style lang="scss" scoped>

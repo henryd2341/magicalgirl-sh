@@ -13,10 +13,6 @@ import "@fortawesome/fontawesome-free/css/all.min.css";
 
 handleHiddenChallengeDownload();
 
-// Initialize theme from localStorage (default: e-girl)
-const savedTheme = localStorage.getItem("mg-theme") || "e-girl";
-document.documentElement.dataset.theme = savedTheme;
-
 const builtinSkillModules = import.meta.glob<string>(
   "./content/agentSkills/**/SKILL.md",
   { query: "?raw", import: "default", eager: true },
@@ -26,13 +22,15 @@ async function bootstrapApp() {
   registerChallengeBossProfiles();
   skillRegistry.loadBuiltinSkills(builtinSkillModules);
 
+  let persistenceMode: "opfs" | "memory" | "failed" = "failed";
   try {
-    await initializePersistentChatRuntime();
-  } catch {
-    // The app can still run with in-memory stores when persistence is blocked.
+    const { initResult } = await initializePersistentChatRuntime();
+    persistenceMode = initResult.sqliteCapabilities?.storageMode ?? "memory";
+  } catch (error) {
+    console.error("Database initialization failed", error);
   }
 
-  const app = createApp(App).use(pinia).use(router);
+  const app = createApp(App, { persistenceMode }).use(pinia).use(router);
   useSkillStore().loadSkills();
   app.mount("#app");
 }

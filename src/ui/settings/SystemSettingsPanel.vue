@@ -2,6 +2,7 @@
 import { fontSize, applyFontSize } from "@/composables/useFontSize";
 import { sceneVolume, battleVolume, masterVolume } from "@/composables/useAudio";
 import { setBattleEffects, useBattleEffects } from "@/composables/useBattleEffects";
+import { pixiEnabled, pixiBlur, theme, themes } from "@/composables/displayPreferences";
 const { preference, effectiveMode } = useBattleEffects();
 
 function onFontSizeChange(e: Event) {
@@ -27,6 +28,29 @@ function onMasterVolChange(e: Event) {
 
 <template>
   <div class="mg-system-settings-panel">
+    <div class="mg-sys-section">
+      <h3>主题切换</h3>
+      <div class="mg-theme-options">
+        <button v-for="option in themes" :key="option.id" class="mg-theme-btn"
+          :class="{ 'mg-theme-btn--active': theme === option.id }" :aria-pressed="theme === option.id" @click="theme = option.id">
+          <i :class="`fas ${option.icon}`"></i> {{ option.label }}
+        </button>
+      </div>
+    </div>
+    <div class="mg-sys-section">
+      <h3><i class="fas fa-bolt"></i> 性能设置</h3>
+      <p class="mg-sys-section__hint">关闭背景特效可减少图形资源占用。</p>
+      <label class="mg-toggle">
+        <input v-model="pixiEnabled" type="checkbox" />
+        <span class="mg-toggle__slider"></span>
+        <span class="mg-toggle__label">PixiJS 背景特效</span>
+      </label>
+      <label class="mg-toggle" :class="{ 'mg-toggle--disabled': !pixiEnabled }">
+        <input v-model="pixiBlur" type="checkbox" :disabled="!pixiEnabled" />
+        <span class="mg-toggle__slider"></span>
+        <span class="mg-toggle__label">背景模糊动效</span>
+      </label>
+    </div>
     <div class="mg-sys-section">
       <h3 class="mg-sys-section__title"><label for="battle-effects-mode">战斗演出</label></h3>
       <select id="battle-effects-mode" :value="preference" @change="setBattleEffects(($event.target as HTMLSelectElement).value)">

@@ -98,10 +98,10 @@ describe("sqlite wasm runtime", () => {
     database.close();
   });
 
-  it("falls back to memory when OPFS is unavailable", async () => {
+  it("rejects opening failures rather than substituting an empty database", async () => {
     const opened: string[] = [];
 
-    const database = await createPersistentSqliteDatabase({
+    await expect(createPersistentSqliteDatabase({
       filename: "/magicalgirl-test.sqlite3",
       sqlite3Factory: async () => ({
         oo1: {
@@ -150,11 +150,21 @@ describe("sqlite wasm runtime", () => {
           },
         },
       }),
-    });
+    })).rejects.toThrow("OPFS unavailable");
 
-    expect(opened).toEqual(["opfs:failed", "memory::memory:"]);
-    expect(database.capabilities.storageMode).toBe("memory");
-    expect(database.capabilities.filename).toBe(":memory:");
-    database.close();
+    expect(opened).toEqual(["opfs:failed"]);
   });
+});
+
+
+it("reports volatile storage when OPFS support is absent", async () => {
+  const database = await createPersistentSqliteDatabase({ sqlite3Factory: async () => ({
+    oo1: { DB: class implements RawSqliteDatabase {
+      exec() {}
+      selectObjects() { return []; }
+      selectValue() { return null; }
+      close() {}
+    } },
+  }) });
+  expect(database.capabilities).toMatchObject({ storageMode: "memory", opfsAvailable: false });
 });

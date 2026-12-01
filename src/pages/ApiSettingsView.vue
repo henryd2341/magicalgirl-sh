@@ -14,12 +14,10 @@ import {
 import { AVAILABLE_TOKENIZERS, loadTokenizer } from "@/engine/summary/tokenizerRegistry";
 import { ENABLE_DEV_TOOLS } from "@/env";
 import { computed, onMounted, reactive, ref, watch } from "vue";
-import { useRouter } from "vue-router";
 
 defineProps<{ embedded?: boolean }>();
 const emit = defineEmits<{ close: [] }>();
 
-const router = useRouter();
 const repository = getProviderSettingsRepository();
 const state = ref<ProviderSettingsState>(createDefaultProviderSettingsState());
 const statusMessage = ref("");

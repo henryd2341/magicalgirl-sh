@@ -1,5 +1,7 @@
 /* eslint-disable no-unused-vars */
 
+import { validateFullSaveData } from "@/persistence/fullSaveValidation";
+
 import type {
   DbInitResult,
   DbWorkerEndpoint,
@@ -740,6 +742,18 @@ async function saveSaveSlotRow(
   );
 }
 
+async function inTransaction<T>(database: SqliteDatabase, operation: () => Promise<T>): Promise<T> {
+  await database.exec("BEGIN TRANSACTION");
+  try {
+    const result = await operation();
+    await database.exec("COMMIT");
+    return result;
+  } catch (error) {
+    await database.exec("ROLLBACK");
+    throw error;
+  }
+}
+
 export function createDbWorkerRuntime(
   options: DbWorkerRuntimeOptions = {},
 ): DbWorkerRuntime {
@@ -750,7 +764,7 @@ export function createDbWorkerRuntime(
     worldInfoFtsAvailable: false,
   };
 
-  return {
+  const runtime = {
     async post(request: DbWorkerRequest): Promise<DbWorkerResponse> {
       if (request.type !== "initialize" && !state.initialized) {
         return createErrorResponse({
@@ -807,6 +821,23 @@ export function createDbWorkerRuntime(
           };
         }
 
+        case "commit_chat_summary": {
+          const database = await ensureSqliteDatabase(state);
+          await inTransaction(database, async () => {
+            await saveChatMessageRow(database, request.payload.message);
+            for (const id of request.payload.hiddenMessageIds) {
+              if (id === request.payload.message.id) throw new Error("Summary cannot hide itself");
+              const rows = await database.selectAll<ChatHistoryRow>(
+                "SELECT message_json FROM chat_history WHERE id = ? LIMIT 1", [id],
+              );
+              if (!rows[0]) throw new Error(`Missing summary source message: ${id}`);
+              const message = chatMessageFromRow(rows[0]);
+              await saveChatMessageRow(database, { ...message, ai_visible: false });
+            }
+          });
+          return { type: "commit_chat_summary_result" };
+        }
+
         case "get_chat_message_by_id": {
           const database = await ensureSqliteDatabase(state);
           const rows = await database.selectAll<ChatHistoryRow>(
@@ -843,10 +874,12 @@ export function createDbWorkerRuntime(
 
         case "replace_chat_messages": {
           const database = await ensureSqliteDatabase(state);
-          await database.exec("DELETE FROM chat_history");
-          for (const message of request.payload) {
-            await saveChatMessageRow(database, message);
-          }
+          await inTransaction(database, async () => {
+            await database.exec("DELETE FROM chat_history");
+            for (const message of request.payload) {
+              await saveChatMessageRow(database, message);
+            }
+          });
           return {
             type: "replace_chat_messages_result",
             payload: {
@@ -864,8 +897,7 @@ export function createDbWorkerRuntime(
               payload: { updatedCount: 0 },
             };
           }
-          await database.exec("BEGIN TRANSACTION");
-          try {
+          return inTransaction(database, async () => {
             let updatedCount = 0;
             for (const id of ids) {
               const rows = await database.selectAll<{ message_json: string }>(
@@ -878,15 +910,11 @@ export function createDbWorkerRuntime(
               await saveChatMessageRow(database, message);
               updatedCount++;
             }
-            await database.exec("COMMIT");
             return {
               type: "update_chat_messages_visibility_result",
               payload: { updatedCount },
             };
-          } catch (err) {
-            await database.exec("ROLLBACK");
-            throw err;
-          }
+          });
         }
 
         case "save_current_variable_value": {
@@ -1273,14 +1301,15 @@ export function createDbWorkerRuntime(
 
         case "rename_save_slot": {
           const database = await ensureSqliteDatabase(state);
+          const rows = await database.selectAll<SaveSlotRow>(
+            "SELECT * FROM save_slot WHERE id = ? LIMIT 1", [request.payload.id],
+          );
+          if (!rows[0]) throw new Error(`[SAVE_SLOT_NOT_FOUND] ${request.payload.id}`);
+          await database.exec("UPDATE save_slot SET label = ? WHERE id = ?", [
+            request.payload.label, request.payload.id,
+          ]);
           const slot = state.saveSlots.get(request.payload.id);
-          if (slot) {
-            slot.label = request.payload.label;
-            await database.exec(
-              "UPDATE save_slot SET label = ?, payload_json = ? WHERE id = ?",
-              [slot.label, serializeJson(slot.payload), slot.id],
-            );
-          }
+          if (slot) slot.label = request.payload.label;
           return {
             type: "rename_save_slot_result",
             payload: {
@@ -1289,63 +1318,88 @@ export function createDbWorkerRuntime(
           };
         }
 
+        case "restore_checkpoint": {
+          const database = await ensureSqliteDatabase(state);
+          const { checkpoint, chatMessages, runtimeSnapshot } = request.payload;
+          validateFullSaveData({
+            checkpointSnapshots: [checkpoint], chatMessages,
+            variableValue: checkpoint.variableValue, saveMeta: [], eventLog: [], variableChangeLog: [], worldInfo: [],
+          });
+          await inTransaction(database, async () => {
+            if (checkpoint.variableValue) await saveVariableValueRow(database, checkpoint.variableValue);
+            await database.exec("DELETE FROM chat_history");
+            for (const message of chatMessages) await saveChatMessageRow(database, message);
+            await saveRuntimeSnapshotRow(database, runtimeSnapshot);
+          });
+          state.runtimeSnapshot = deepClone(runtimeSnapshot);
+          return { type: "restore_checkpoint_result" };
+        }
+
         case "replace_full_save_data": {
           const database = await ensureSqliteDatabase(state);
 
-          await database.exec("DELETE FROM checkpoint_snapshot");
-          await database.exec("DELETE FROM event_log");
-          await database.exec("DELETE FROM save_meta");
-          await database.exec("DELETE FROM chat_history");
-          await database.exec("DELETE FROM variable_value");
-          await database.exec("DELETE FROM variable_change_log");
-          await database.exec("DELETE FROM world_info");
-          if (state.worldInfoFtsAvailable) {
-            await clearWorldInfoFtsRows(database);
-          }
-          await database.exec("DELETE FROM runtime_snapshot");
-
-          for (const checkpoint of request.payload.checkpointSnapshots) {
-            await saveCheckpointSnapshotRow(database, checkpoint);
-          }
-
-          for (const event of request.payload.eventLog) {
-            await saveEventLogRow(database, event);
-          }
-
-          for (const saveMeta of request.payload.saveMeta) {
-            await saveSaveMetaRow(database, saveMeta);
-          }
-
-          for (const message of request.payload.chatMessages) {
-            await saveChatMessageRow(database, message);
-          }
-
-          if (request.payload.variableValue) {
-            await saveVariableValueRow(database, request.payload.variableValue);
-          }
-
-          for (const record of request.payload.variableChangeLog) {
-            await saveVariableChangeLogRow(database, record);
-          }
-
-          state.worldInfo.clear();
-          for (const activationState of request.payload.worldInfo) {
-            // Raw entries come with empty content (synced from files later).
-            // Non-raw entries preserve their original content.
-            const entry = {
-              id: activationState.id,
-              keywords: activationState.keywords,
-              content: (activationState as { content?: string }).content ?? "",
-              priority: activationState.priority,
-              enabled: activationState.enabled,
-              isConstant: activationState.isConstant,
-            };
-            await saveWorldInfoRow(database, entry);
+          validateFullSaveData(request.payload);
+          const worldInfo = await inTransaction(database, async () => {
+            await database.exec("DELETE FROM checkpoint_snapshot");
+            await database.exec("DELETE FROM event_log");
+            await database.exec("DELETE FROM save_meta");
+            await database.exec("DELETE FROM chat_history");
+            await database.exec("DELETE FROM variable_value");
+            await database.exec("DELETE FROM variable_change_log");
+            await database.exec("DELETE FROM world_info");
             if (state.worldInfoFtsAvailable) {
-              await saveWorldInfoFtsRow(database, entry);
+              await clearWorldInfoFtsRows(database);
             }
-            state.worldInfo.set(entry.id, deepClone(entry));
-          }
+            await database.exec("DELETE FROM runtime_snapshot");
+
+            for (const checkpoint of request.payload.checkpointSnapshots) {
+              await saveCheckpointSnapshotRow(database, checkpoint);
+            }
+
+            for (const event of request.payload.eventLog) {
+              await saveEventLogRow(database, event);
+            }
+
+            for (const saveMeta of request.payload.saveMeta) {
+              await saveSaveMetaRow(database, saveMeta);
+            }
+
+            for (const message of request.payload.chatMessages) {
+              await saveChatMessageRow(database, message);
+            }
+
+            if (request.payload.variableValue) {
+              await saveVariableValueRow(database, request.payload.variableValue);
+            }
+
+            for (const record of request.payload.variableChangeLog) {
+              await saveVariableChangeLogRow(database, record);
+            }
+
+            const worldInfo = new Map<string, WorldInfoEntry>();
+            for (const activationState of request.payload.worldInfo) {
+              // Raw entries come with empty content (synced from files later).
+              // Non-raw entries preserve their original content.
+              const entry = {
+                id: activationState.id,
+                keywords: activationState.keywords,
+                content: (activationState as { content?: string }).content ?? "",
+                priority: activationState.priority,
+                enabled: activationState.enabled,
+                isConstant: activationState.isConstant,
+              };
+              await saveWorldInfoRow(database, entry);
+              if (state.worldInfoFtsAvailable) {
+                await saveWorldInfoFtsRow(database, entry);
+              }
+              worldInfo.set(entry.id, deepClone(entry));
+            }
+
+            if (request.runtimeSnapshot) await saveRuntimeSnapshotRow(database, request.runtimeSnapshot);
+            return worldInfo;
+          });
+          state.worldInfo = worldInfo;
+          state.runtimeSnapshot = request.runtimeSnapshot ? deepClone(request.runtimeSnapshot) : null;
 
           return {
             type: "replace_full_save_data_result",
@@ -1438,6 +1492,16 @@ export function createDbWorkerRuntime(
       return state;
     },
   };
+  // Worker message events can overlap while awaiting SQL inside a transaction.
+  let queue: Promise<unknown> = Promise.resolve();
+  return {
+    getState: runtime.getState,
+    post(request) {
+      const result = queue.then(() => runtime.post(request));
+      queue = result.catch(() => undefined);
+      return result;
+    },
+  };
 }
 
 interface DbWorkerEnvelopeRequest {
@@ -1480,7 +1544,15 @@ if (
       return;
     }
 
-    const response = await runtime.post(event.data.request);
+    let response: DbWorkerResponse;
+    try {
+      response = await runtime.post(event.data.request);
+    } catch (error) {
+      response = createErrorResponse({
+        code: "DB_WORKER_OPERATION_FAILED",
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
     workerScope.postMessage?.({
       id: event.data.id,
       response,

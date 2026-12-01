@@ -34,7 +34,7 @@ async function enterTitleScreen() {
   display: flex;
   align-items: center;
   justify-content: center;
-  min-height: 100vh;
+  min-height: 100%;
   text-align: center;
   z-index: 1;
   position: relative;

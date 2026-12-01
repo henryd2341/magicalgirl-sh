@@ -105,6 +105,15 @@ describe("equipAccessory", () => {
     expect(result.result!.next.root.inventory.items["33"]).toBe(1);
   });
 
+  it.each(["player", "盐田堇子"])("conserves inventory when %s replaces the same accessory", (characterId) => {
+    const state = createState({ items: { "32": 1 }, playerAccessory: "32", characterAccessory: { 盐田堇子: "32" } });
+    const result = equipAccessory({ characterId, itemId: "32", currentVarState: state, variableEngine: engine });
+    expect(result.success).toBe(true);
+    expect(result.result!.next.root.inventory.items["32"]).toBe(1);
+    const removed = unequipAccessory({ characterId, currentVarState: result.result!.next, variableEngine: engine });
+    expect(removed.result!.next.root.inventory.items["32"]).toBe(2);
+  });
+
   it("fails with not_accessory for consumable items", () => {
     const state = createState({
       items: { "1": 10 },

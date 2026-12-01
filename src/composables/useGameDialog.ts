@@ -31,7 +31,7 @@ function openDialog(
   if (state.visible && resolver) {
     const prev = resolver;
     resolver = null;
-    prev(type === "confirm" ? false : undefined);
+    prev(state.type === "confirm" ? false : undefined);
   }
 
   state.type = type;

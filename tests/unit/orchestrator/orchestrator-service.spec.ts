@@ -14,9 +14,26 @@ import {
   InMemoryVariableRepository,
 } from "@/persistence/repositories/variableRepository";
 import { InMemoryWorldInfoRepository } from "@/persistence/repositories/worldInfoRepository";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 describe("OrchestratorService", () => {
+  it("rejects recovery turns before changing messages, checkpoints or recovery state", async () => {
+    const chatRepository = new InMemoryChatHistoryRepository();
+    const facade = new GameEngineFacade(createSessionManager());
+    facade.enterErrorRecovery();
+    const checkpointManager = { createCheckpoint: vi.fn() };
+    const buildRequest = vi.fn();
+    const service = new OrchestratorService({ chatService: new ChatMessageService(chatRepository),
+      gameEngineFacade: facade, checkpointManager, buildRequest,
+      providerClient: new FakeStreamingProviderClient({ textChunks: [] }) });
+    await expect(service.runUserTurn({ userInput: "blocked" })).rejects.toThrow("SESSION_INVALID_TRANSITION");
+    await expect(service.retryUserTurn({ userContent: "blocked" })).rejects.toThrow("SESSION_INVALID_TRANSITION");
+    expect(await chatRepository.list()).toEqual([]);
+    expect(checkpointManager.createCheckpoint).not.toHaveBeenCalled();
+    expect(buildRequest).not.toHaveBeenCalled();
+    expect(facade.getSessionSnapshot().sessionState).toBe("ERROR_RECOVERY");
+  });
+
   it("streams fake provider chunks into a provisional assistant message and finalizes after commit ack", async () => {
     const chatRepository = new InMemoryChatHistoryRepository();
     const chatService = new ChatMessageService(chatRepository);

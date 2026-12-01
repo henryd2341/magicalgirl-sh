@@ -64,8 +64,11 @@ function makeDeps(deps: MockDeps) {
   };
   const createSummaryMessage =
     deps.createSummaryMessage ??
-    vi.fn(async (input: { id: string; content: string; createdAt: string }) =>
-      makeMessage({
+    vi.fn(async (input: { id: string; content: string; createdAt: string; hiddenMessageIds: string[] }) => {
+      for (const message of deps.messages) {
+        if (input.hiddenMessageIds.includes(message.id)) message.ai_visible = false;
+      }
+      return makeMessage({
         id: input.id,
         role: "system",
         kind: "context_summary",
@@ -73,8 +76,8 @@ function makeDeps(deps: MockDeps) {
         user_visible: false,
         ai_visible: true,
         created_at: input.createdAt,
-      }),
-    );
+      });
+    });
   const settingsRepo = {
     getState: vi.fn(async () => deps.settings),
   };
@@ -100,6 +103,15 @@ describe("maybeSummarizeHistory", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     __resetSummarizationLock();
+  });
+
+  it("keeps original context visible when atomic summary creation fails", async () => {
+    const messages = Array.from({ length: 6 }, (_, i) => makeMessage({ id: `m${i}`, content: "x".repeat(500) }));
+    const deps = makeDeps({ messages, settings: makeSettings({ summaryMinMessages: 1 }),
+      createSummaryMessage: vi.fn().mockRejectedValue(new Error("disk full")) });
+    await expect(maybeSummarizeHistory(deps)).rejects.toThrow("disk full");
+    expect(messages.every(message => message.ai_visible)).toBe(true);
+    expect(deps._repository.bulkUpdateVisibility).not.toHaveBeenCalled();
   });
 
   it("does nothing when summaryEnabled is false (AC8)", async () => {
@@ -150,10 +162,10 @@ describe("maybeSummarizeHistory", () => {
   const result = await maybeSummarizeHistory(deps);
 
   expect(deps._createSummaryMessage).toHaveBeenCalledTimes(1);
-  expect(deps._repository.bulkUpdateVisibility).toHaveBeenCalledTimes(1);
-  const bulkCall = deps._repository.bulkUpdateVisibility.mock.calls[0];
+  expect(deps._repository.bulkUpdateVisibility).not.toHaveBeenCalled();
+  const bulkCall = [deps._createSummaryMessage.mock.calls[0][0].hiddenMessageIds, false];
   expect(bulkCall[1]).toBe(false);
-  expect(bulkCall[0].length).toBeGreaterThan(0);
+  expect((bulkCall[0] as string[]).length).toBeGreaterThan(0);
   expect(deps._createSummaryMessage.mock.calls[0][0].content).toContain("summary");
   expect(result).toBe("summarized");
 });
@@ -321,8 +333,8 @@ describe("maybeSummarizeHistory", () => {
 
     await maybeSummarizeHistory(deps);
 
-    expect(deps._repository.bulkUpdateVisibility).toHaveBeenCalledTimes(1);
-    const bulkCall = deps._repository.bulkUpdateVisibility.mock.calls[0];
+    expect(deps._repository.bulkUpdateVisibility).not.toHaveBeenCalled();
+    const bulkCall = [deps._createSummaryMessage.mock.calls[0][0].hiddenMessageIds, false];
     expect(bulkCall[0]).toContain("prev-summary");
     expect(bulkCall[1]).toBe(false);
     const prevSummaryMsg = messages.find((m) => m.id === "prev-summary");
@@ -405,8 +417,8 @@ describe("maybeSummarizeHistory", () => {
     };
     const userPrompt = request.messages.find((m) => m.role === "user");
     expect(userPrompt).toBeDefined();
-    expect(deps._repository.bulkUpdateVisibility).toHaveBeenCalledTimes(1);
-    const bulkCall = deps._repository.bulkUpdateVisibility.mock.calls[0];
+    expect(deps._repository.bulkUpdateVisibility).not.toHaveBeenCalled();
+    const bulkCall = [deps._createSummaryMessage.mock.calls[0][0].hiddenMessageIds, false];
     const invalidatedIds = bulkCall[0] as string[];
     expect(invalidatedIds).toContain("m1");
     expect(invalidatedIds).toContain("m2");

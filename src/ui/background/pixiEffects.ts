@@ -6,6 +6,7 @@ import { Application, Graphics, BlurFilter } from "pixi.js";
 
 export interface PixiEffectsOptions {
   container: HTMLElement;
+  blur: boolean;
   colorScheme?: "e-girl" | "kidcore" | "pastel-brutalism";
 }
 
@@ -40,6 +41,10 @@ const GLOW_BLUR = 35;
 
 export class PixiEffects {
   private app!: Application;
+  private ready = false;
+  private disposed = false;
+  private observer?: ResizeObserver;
+  private blurFilter?: BlurFilter;
   private particleGfx!: Graphics;
   private glowGfx!: Graphics;
   private particles: Particle[] = [];
@@ -54,7 +59,7 @@ export class PixiEffects {
 
   async init(options: PixiEffectsOptions) {
     this.palette = pickPalette(options.colorScheme);
-    this.glowAlpha = GLOW_ALPHA[options.colorScheme || "e-girl"] ?? null;
+    this.glowAlpha = options.blur ? GLOW_ALPHA[options.colorScheme || "e-girl"] : null;
     this.cssWidth = options.container.clientWidth;
     this.cssHeight = options.container.clientHeight;
     this.computeInternalSize();
@@ -69,6 +74,9 @@ export class PixiEffects {
       autoDensity: false,
     });
 
+    this.ready = true;
+    if (this.disposed) { this.destroy(); return; }
+
     const canvas = this.app.canvas as HTMLCanvasElement;
     canvas.style.width = "100%";
     canvas.style.height = "100%";
@@ -78,9 +86,8 @@ export class PixiEffects {
     // Glow layer
     this.glowGfx = new Graphics();
     if (this.glowAlpha) {
-      const blur = new BlurFilter();
-      blur.strength = GLOW_BLUR;
-      this.glowGfx.filters = [blur];
+      this.blurFilter = new BlurFilter({ strength: GLOW_BLUR });
+      this.glowGfx.filters = [this.blurFilter];
       this.drawGlow();
     }
     this.app.stage.addChild(this.glowGfx);
@@ -93,14 +100,14 @@ export class PixiEffects {
     this.running = true;
     this.app.ticker.add(() => this.update());
 
-    const observer = new ResizeObserver(() => {
+    this.observer = new ResizeObserver(() => {
       this.cssWidth = options.container.clientWidth;
       this.cssHeight = options.container.clientHeight;
       this.computeInternalSize();
       this.app.renderer.resize(this.internalWidth, this.internalHeight);
       if (this.glowAlpha) this.drawGlow();
     });
-    observer.observe(options.container);
+    this.observer.observe(options.container);
   }
 
   private computeInternalSize() {
@@ -176,7 +183,12 @@ export class PixiEffects {
   }
 
   destroy() {
+    this.disposed = true;
+    if (!this.ready) return;
+    this.ready = false;
     this.running = false;
-    this.app.destroy(true);
+    this.observer?.disconnect();
+    this.app.destroy(true, { children: true });
+    this.blurFilter?.destroy();
   }
 }

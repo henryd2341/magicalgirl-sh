@@ -1,3 +1,8 @@
+import { historicalV1Root } from "../../helpers/historicalV1Root";
+import { parseFullSaveImport } from "@/persistence/importSave";
+import { commitCheckpointRestore } from "@/persistence/checkpointRestore";
+import sqlite3InitModule from "@sqliteai/sqlite-wasm";
+import type { Sqlite3Module, SqliteDatabase } from "@/persistence/sqlite/sqliteWasm";
 import { buildToolFoldHtml } from "@/orchestrator/toolResults";
 const recordedContent = "导入槽位里的对话。" + '<details class="chat-tool-fold"><summary>旧工具</summary>历史内容</details>' + buildToolFoldHtml([
   { tool_name: "update_variables", tool_call_id: "saved-batch", ok: true, output: { patches: [{ path: "player.money", value: 0 }, { path: "world.flags.test", value: false }, { path: "world.location.name", value: "天台" }] } },
@@ -501,4 +506,154 @@ describe("full save import slots", () => {
     });
   });
 
+});
+
+
+it("rolls back a failed restore and retains cached world info", async () => {
+  const runtime = createDbWorkerRuntime({ storage: "memory" });
+  const client = new DbWorkerClient(runtime);
+  await client.initialize();
+  const original = createImportPayload();
+  await client.replaceFullSaveData(original.data);
+  const database = (runtime.getState() as unknown as { sqliteDatabase: import("@/persistence/sqlite/sqliteWasm").SqliteDatabase }).sqliteDatabase;
+  await client.saveRuntimeSnapshot({
+    id: "current", updatedAt: "2026-12-01", sessionSnapshot: {
+      sessionState: "IDLE", pipelineState: null, activeRequestId: null,
+    }, pendingBattle: null, activeBattle: null,
+  });
+  const snapshot = await client.getRuntimeSnapshot();
+  const before = await client.listChatMessages();
+  const worldInfo = runtime.getState().worldInfo;
+  const exec = database.exec.bind(database);
+  let fail = true;
+  vi.spyOn(database, "exec").mockImplementation(async (sql, bind) => {
+    if (fail && sql.includes("INSERT INTO world_info")) { fail = false; throw new Error("SQLITE_FULL"); }
+    return exec(sql, bind);
+  });
+  const replacement = createImportPayload();
+  replacement.data.chatMessages[0]!.content = "must not survive rollback";
+  await expect(client.replaceFullSaveData(replacement.data)).rejects.toThrow("SQLITE_FULL");
+  expect(await client.listChatMessages()).toEqual(before);
+  expect(await client.getCurrentVariableValue()).toEqual(original.data.variableValue);
+  expect(runtime.getState().worldInfo).toBe(worldInfo);
+  expect(runtime.getState().runtimeSnapshot).toEqual(snapshot);
+  expect(await client.getRuntimeSnapshot()).toEqual(snapshot);
+  expect(await client.listCheckpointSnapshots()).toEqual(original.data.checkpointSnapshots);
+});
+
+it("renames persisted slots after worker restart and rejects a missing slot", async () => {
+  const sqlite3 = await sqlite3InitModule() as Sqlite3Module;
+  const options = {
+    filename: "/rename-restart.sqlite3",
+    sqlite3Factory: async () => ({ oo1: { DB: sqlite3.oo1.DB, OpfsDb: sqlite3.oo1.DB } }),
+  };
+  const runtime = createDbWorkerRuntime(options);
+  let client = new DbWorkerClient(runtime);
+  await client.initialize();
+  const { slotId } = await importFullSaveToSlot({ client, jsonText: JSON.stringify(createImportPayload()), sourceFileName: "save.json" });
+  (runtime.getState() as unknown as { sqliteDatabase: SqliteDatabase }).sqliteDatabase.close();
+  const restarted = createDbWorkerRuntime(options);
+  client = new DbWorkerClient(restarted);
+  await client.initialize();
+  expect(restarted.getState().saveSlots.size).toBe(0);
+  await client.renameSaveSlot({ id: slotId, label: "renamed" });
+  expect((await client.getSaveSlotById(slotId))?.label).toBe("renamed");
+  await expect(client.renameSaveSlot({ id: "missing", label: "name" })).rejects.toThrow("SAVE_SLOT_NOT_FOUND");
+});
+
+it("rejects malformed restored data before touching the active game", async () => {
+  const client = new DbWorkerClient(createDbWorkerRuntime({ storage: "memory" }));
+  await client.initialize();
+  const original = createImportPayload();
+  await client.replaceFullSaveData(original.data);
+  const malformed = createImportPayload();
+  malformed.data.checkpointSnapshots[0]!.sessionSnapshot = null as never;
+  await expect(client.replaceFullSaveData(malformed.data)).rejects.toThrow("FULL_SAVE_IMPORT_INVALID");
+  expect(await client.listChatMessages()).toEqual(original.data.chatMessages);
+});
+
+
+it.each(["slot", "retry"] as const)("keeps the complete current game when the final runtime write fails during %s", async (operation) => {
+  const runtime = createDbWorkerRuntime({ storage: "memory" });
+  const client = new DbWorkerClient(runtime);
+  await client.initialize();
+  const original = createImportPayload();
+  await client.replaceFullSaveData(original.data);
+  await client.saveRuntimeSnapshot({
+    id: "current", updatedAt: "2026-12-01", sessionSnapshot: {
+      sessionState: "IDLE", pipelineState: null, activeRequestId: null,
+    }, pendingBattle: null, activeBattle: null,
+  });
+  const before = {
+    messages: await client.listChatMessages(), variables: await client.getCurrentVariableValue(),
+    world: await client.listWorldInfoEntries(), snapshot: await client.getRuntimeSnapshot(),
+    checkpoints: await client.listCheckpointSnapshots(),
+  };
+  const candidate = createImportPayload();
+  candidate.data.chatMessages[0]!.content = "replacement";
+  candidate.data.checkpointSnapshots[0]!.variableValue!.root.player.money = 123;
+  const { slotId } = await importFullSaveToSlot({ client, jsonText: JSON.stringify(candidate), sourceFileName: "candidate.json" });
+  const db = (runtime.getState() as unknown as { sqliteDatabase: SqliteDatabase }).sqliteDatabase;
+  const exec = db.exec.bind(db);
+  const spy = vi.spyOn(db, "exec").mockImplementation(async (sql, bind) => {
+    if (sql.includes("INSERT INTO runtime_snapshot")) throw new Error("SQLITE_FULL final write");
+    return exec(sql, bind);
+  });
+  const restore = () => operation === "slot"
+    ? restoreFullSaveSlot({ client, slotId })
+    : commitCheckpointRestore(client, candidate.data.checkpointSnapshots[0]!, candidate.data.chatMessages);
+  await expect(restore()).rejects.toThrow("SQLITE_FULL final write");
+  expect(await client.listChatMessages()).toEqual(before.messages);
+  expect(await client.getCurrentVariableValue()).toEqual(before.variables);
+  expect(await client.listWorldInfoEntries()).toEqual(before.world);
+  expect(await client.getRuntimeSnapshot()).toEqual(before.snapshot);
+  expect(await client.listCheckpointSnapshots()).toEqual(before.checkpoints);
+  expect(runtime.getState().runtimeSnapshot).toEqual(before.snapshot);
+  spy.mockRestore();
+  await restore();
+  expect((await client.getCurrentVariableValue())?.root.player.money).toBe(123);
+  expect(await client.listChatMessages()).toEqual(candidate.data.chatMessages);
+  expect((await client.getRuntimeSnapshot())?.sessionSnapshot.sessionState).toBe("IDLE");
+});
+
+
+it.each(["import", "stored-slot"] as const)("loads real pre-isConstant V1 fields through %s and keeps variables usable", async (path) => {
+  const client = new DbWorkerClient(createDbWorkerRuntime({ storage: "memory" }));
+  await client.initialize();
+  const payload = createImportPayload();
+  const root = structuredClone(historicalV1Root) as unknown as import("@/types/variables").GameVariablesRoot;
+  payload.data.variableValue!.root = root;
+  payload.data.checkpointSnapshots[0]!.variableValue!.root = root;
+  for (const entry of payload.data.worldInfo) delete (entry as { isConstant?: boolean }).isConstant;
+  let slotId: string;
+  if (path === "import") {
+    ({ slotId } = await importFullSaveToSlot({ client, jsonText: JSON.stringify(payload), sourceFileName: "historical-v1.json" }));
+  } else {
+    slotId = "historical-already-imported";
+    await client.saveSaveSlot({
+      id: slotId, label: "historical", sourceFileName: "historical-v1.json",
+      importedAt: payload.exportedAt, exportedAt: payload.exportedAt, exportId: payload.exportId,
+      createdCheckpointId: payload.createdCheckpointId, saveMetaId: payload.saveMetaId, payload,
+    });
+  }
+  await restoreFullSaveSlot({ client, slotId });
+  expect(await client.listWorldInfoEntries()).toContainEqual(expect.objectContaining({
+    id: "wi-imported", content: "这条世界书来自导入槽位。", isConstant: false,
+  }));
+  const current = (await client.getCurrentVariableValue())!;
+  expect(current.root).toEqual(historicalV1Root);
+  const next = new VariableEngine().applyPatchSet({ current, envelope: {
+    request_id: "legacy-patch", context_version: current.version, state_hash: current.stateHash,
+    tool_call_id: "legacy-tool", patches: [{ path: "player.money", value: 7 }],
+  } });
+  expect(next.next.root.player.money).toBe(7);
+});
+
+it("does not supply missing isConstant to V2 or V3, or replace an invalid V1 flag", () => {
+  const payload = createImportPayload();
+  delete (payload.data.worldInfo[0] as { isConstant?: boolean }).isConstant;
+  expect(() => parseFullSaveImport(JSON.stringify({ ...payload, version: 2 }))).toThrow("FULL_SAVE_IMPORT_INVALID");
+  expect(() => parseFullSaveImport(JSON.stringify(encodeFullSaveV3({ ...payload, version: 2 })))).toThrow("FULL_SAVE_IMPORT_INVALID");
+  payload.data.worldInfo[0]!.isConstant = null as never;
+  expect(() => parseFullSaveImport(JSON.stringify(payload))).toThrow("FULL_SAVE_IMPORT_INVALID");
 });

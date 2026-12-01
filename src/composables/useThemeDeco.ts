@@ -1,4 +1,5 @@
-import { ref, onMounted, onUnmounted } from "vue";
+import { computed } from "vue";
+import { theme } from "./displayPreferences";
 
 type ThemeDeco = {
   statusEmoji: string;
@@ -30,26 +31,8 @@ const THEME_MAP: Record<string, ThemeDeco> = {
   "pastel-brutalism": PASTEL,
 };
 
-function resolveDeco(): ThemeDeco {
-  const theme = document.documentElement.dataset.theme || "e-girl";
-  return THEME_MAP[theme] || E_GIRL;
-}
+const deco = computed(() => THEME_MAP[theme.value]);
 
 export function useThemeDeco() {
-  const deco = ref<ThemeDeco>(resolveDeco());
-
-  function onThemeChange(e: Event) {
-    const theme = (e as CustomEvent<{ theme: string }>).detail?.theme || "e-girl";
-    deco.value = THEME_MAP[theme] || E_GIRL;
-  }
-
-  onMounted(() => {
-    addEventListener("mg-theme-change", onThemeChange);
-  });
-
-  onUnmounted(() => {
-    removeEventListener("mg-theme-change", onThemeChange);
-  });
-
   return { deco, E_GIRL, KIDCORE, PASTEL };
 }

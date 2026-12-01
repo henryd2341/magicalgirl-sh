@@ -113,6 +113,7 @@ export class OrchestratorService {
   public async runUserTurn(
     input: RunUserTurnInput,
   ): Promise<RunUserTurnResult> {
+    this.assertCanBeginTurn();
     const userMessageId = this.idFactory.userMessageId();
     const assistantMessageId = this.idFactory.assistantMessageId();
     let request: BuiltProviderRequest | null = null;
@@ -239,6 +240,7 @@ export class OrchestratorService {
     let assistantMessageCreated = false;
     const toolResults: ProviderStreamResult["toolResults"] = [];
 
+    this.assertCanBeginTurn();
     // NOTE: do NOT create user message — it already exists from checkpoint rollback
 
     try {
@@ -339,6 +341,14 @@ export class OrchestratorService {
         toolResults,
         error: error instanceof Error ? error : new Error(String(error)),
       };
+    }
+  }
+
+  private assertCanBeginTurn(): void {
+    const snapshot = this.gameEngineFacade.getSessionSnapshot();
+    if (snapshot.activeRequestId !== null ||
+      (snapshot.sessionState !== "IDLE" && snapshot.sessionState !== "POST_COMBAT_READY")) {
+      throw new Error(`[SESSION_INVALID_TRANSITION] Cannot begin request from ${snapshot.sessionState}.`);
     }
   }
 

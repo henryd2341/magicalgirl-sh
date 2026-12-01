@@ -761,7 +761,14 @@
   font-size: 0.88rem;
   color: var(--mg-text);
   input {
-    display: none;
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
+  input:focus-visible + &__slider {
+    outline: 2px solid var(--mg-accent-strong);
+    outline-offset: 2px;
   }
   &--disabled {
     opacity: 0.4;

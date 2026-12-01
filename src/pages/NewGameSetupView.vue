@@ -230,7 +230,7 @@ function cancelNewGame() {
 // NewGameSetup — LAYOUT ONLY (shared classes in _e-girl.scss)
 // ============================================================
 
-.mg-setup           { display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: var(--mg-space-lg); z-index: 1; }
+.mg-setup           { display: flex; align-items: center; justify-content: center; min-height: 100%; padding: var(--mg-space-lg); z-index: 1; }
 .mg-setup__card     { background: var(--mg-bg-card); border: var(--mg-border-width-thick) solid var(--mg-accent); border-radius: var(--mg-radius-lg); padding: var(--mg-space-xl); width: 100%; max-width: 420px; box-shadow: var(--mg-shadow-style), var(--mg-shadow-card); transform: rotate(-0.5deg); transition: transform var(--mg-transition-base); &:hover { transform: rotate(0deg); } }
 .mg-setup__eyebrow  { font-family: var(--mg-font-mono); font-size: 0.75rem; text-transform: uppercase; letter-spacing: var(--mg-tracking-eyebrow); color: var(--mg-accent); text-align: center; margin-bottom: var(--mg-space-md); }
 .mg-setup__steps    { display: flex; justify-content: center; gap: var(--mg-space-sm); margin-bottom: var(--mg-space-lg); }

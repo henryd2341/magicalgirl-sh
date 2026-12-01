@@ -66,6 +66,19 @@ const latestFailedDraftId = computed(() => {
   return failedDrafts.at(-1)?.id ?? null;
 });
 
+async function retryMessage(messageId: string) {
+  recoveryStatus.value = null;
+  recoveryError.value = null;
+  try {
+    await sessionStore.retryFromMessage(messageId);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    recoveryError.value = detail.includes("CHECKPOINT_NOT_FOUND")
+      ? "无法重试：这一轮没有可恢复的检查点，聊天记录未删除。"
+      : `重试失败，请检查存储或 API 设置后再试。${detail}`;
+  }
+}
+
 async function rollbackLatestFailedDraft() {
   if (isRollingBack.value) {
     return;
@@ -106,7 +119,7 @@ onUnmounted(() => { if (badgeTimer) clearTimeout(badgeTimer); });
       :ready="props.ready"
       :history-epoch="historyEpoch"
       :beautify-tag-name="cotBeautifyTagName"
-      @retry="sessionStore.retryFromMessage($event)"
+      @retry="retryMessage"
     />
     <ConversationLoading :started-at="storyTurnStartedAt" />
     <FailedDraftActions

@@ -25,7 +25,7 @@ describe("application page layering", () => {
     resetChatPersistenceClient();
   });
 
-  it("registers dedicated routes for start, title, new game, main game, settings, API settings, and save management", () => {
+  it("registers only the four full-screen views; settings and saves are modals", () => {
     const routeSummary = router
       .getRoutes()
       .filter((route) => typeof route.name === "string")
@@ -34,11 +34,8 @@ describe("application page layering", () => {
 
     expect(routeSummary).toEqual([
       { name: "start", path: "/" },
-      { name: "api-settings", path: "/api-settings" },
       { name: "game", path: "/game" },
       { name: "new-game", path: "/new-game" },
-      { name: "save-manage", path: "/save-manage" },
-      { name: "settings", path: "/settings" },
       { name: "title", path: "/title" },
     ]);
   });
@@ -51,7 +48,7 @@ describe("application page layering", () => {
     });
 
     expect(
-      screen.getByRole("button", { name: /按下 enter 或点击任意位置开始/i }),
+      screen.getByRole("button", { name: "点击开始" }),
     ).toHaveAttribute("id", "start-screen-enter-button");
     expect(screen.getByRole("main")).toHaveAttribute("id", "start-screen");
   });
@@ -63,17 +60,9 @@ describe("application page layering", () => {
       },
     });
 
-    expect(
-      screen.getByRole("heading", { level: 1, name: /magicalgirl shell/i }),
-    ).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "开始新游戏" })).toHaveAttribute(
-      "id",
-      "splash-start-new-game",
-    );
-    expect(screen.getByRole("button", { name: "继续游戏" })).toHaveAttribute(
-      "id",
-      "splash-continue-game",
-    );
+    expect(screen.getByRole("img", { name: "MagicalGirl SH" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "开始新游戏" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "载入存档" })).toBeEnabled();
     expect(
       screen.queryByRole("textbox", { name: "故事输入框" }),
     ).not.toBeInTheDocument();
@@ -87,23 +76,15 @@ describe("application page layering", () => {
     });
 
     expect(
-      screen.getByRole("heading", { level: 1, name: "新游戏初始化" }),
+      screen.getByRole("heading", { level: 2, name: "基本信息" }),
     ).toBeInTheDocument();
     expect(screen.getByLabelText("角色姓名")).toHaveAttribute(
       "id",
       "new-game-player-name",
     );
-    expect(screen.getByLabelText("女")).toHaveAttribute(
-      "id",
-      "new-game-player-gender-female",
-    );
-    expect(screen.getByLabelText("男")).toHaveAttribute(
-      "id",
-      "new-game-player-gender-male",
-    );
-    expect(
-      screen.getByRole("button", { name: "确认并进入主游戏" }),
-    ).toHaveAttribute("id", "new-game-confirm-start");
+    expect(screen.getByRole("radio", { name: "女" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "男" })).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "下一步" })).toBeDisabled();
   });
 
   it("renders the main game page and mounts chat components as child modules of the game view", () => {
@@ -115,8 +96,8 @@ describe("application page layering", () => {
 
     expect(screen.getByRole("main")).toHaveAttribute("id", "main-game-view");
     expect(
-      screen.getByRole("region", { name: "游戏状态提示" }),
-    ).toHaveAttribute("id", "game-status-banner");
+      screen.getByRole("navigation", { name: "主游戏快捷操作" }),
+    ).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "消息列表" })).toHaveAttribute(
       "id",
       "chat-message-list",

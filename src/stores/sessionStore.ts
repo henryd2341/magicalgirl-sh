@@ -1,3 +1,4 @@
+import { commitCheckpointRestore } from "@/persistence/checkpointRestore";
 import { InputValidationError, VariablePatchRejectedError } from "@/engine/inputValidationError";
 import type { ProviderToolResult } from "@/orchestrator/providerClient";
 import { validateUpdateVariablesToolInput, validateTriggerBattleToolInput, validateReadSkillToolInput } from "@/orchestrator/toolSchemas";
@@ -112,6 +113,14 @@ function createRecoveryId(prefix: string): string {
     .slice(2, 10)}`;
 }
 
+function selectBattleItems(items: Record<string, number>): Record<string, number> {
+  const catalog = getAllItems();
+  return Object.fromEntries(Object.entries(items).filter(([id, count]) => {
+    const item = catalog.get(id);
+    return item?.type === "consumable" && item.usableInBattle && count > 0;
+  }));
+}
+
 export const useSessionStore = defineStore("session", () => {
   const sessionManager = createSessionManager();
   let variableRepository: VariableRepository = new InMemoryVariableRepository();
@@ -147,7 +156,7 @@ export const useSessionStore = defineStore("session", () => {
   // ── Skill tree state ──
   const learnedSkills = ref<Map<string, Set<string>>>(new Map());
 
-  async function loadLearnedSkills() {
+  async function loadLearnedSkills(requireRead = false) {
     try {
       const varState = await variableRepository.getCurrent();
       const stored = varState?.root.player.learnedSkills ?? {};
@@ -171,7 +180,8 @@ export const useSessionStore = defineStore("session", () => {
         if (changed) map.set(charId, charSet);
       }
       learnedSkills.value = map;
-    } catch {
+    } catch (error) {
+      if (requireRead) throw error;
       // variableRepository unavailable; keep empty map
     }
   }
@@ -799,29 +809,21 @@ export const useSessionStore = defineStore("session", () => {
     return createDbRecoveryRepositories(client);
   }
 
+  function bindPersistenceRepositories(client: DbWorkerClient) {
+    variableRepository = new DbVariableRepository(client);
+    variableChangeLogRepository = new DbVariableChangeLogRepository(client);
+    worldInfoRepository = new DbWorldInfoRepository(client);
+    runtimeSnapshotRepository = new DbRuntimeSnapshotRepository(client);
+    runtimePersistenceService = new RuntimePersistenceService({ repository: runtimeSnapshotRepository });
+    gameEngineFacade = new GameEngineFacade(sessionManager, { variableRepository, variableChangeLogRepository });
+    toolExecutor = new ToolExecutor(gameEngineFacade);
+  }
+
   async function configurePersistence(input: { client: DbWorkerClient }) {
-    const nextVariableRepository = new DbVariableRepository(input.client);
-    await ensureVariableState(nextVariableRepository);
-    const nextRuntimeSnapshotRepository = new DbRuntimeSnapshotRepository(
-      input.client,
-    );
-
-    variableRepository = nextVariableRepository;
-    variableChangeLogRepository = new DbVariableChangeLogRepository(
-      input.client,
-    );
-    worldInfoRepository = new DbWorldInfoRepository(input.client);
-    runtimeSnapshotRepository = nextRuntimeSnapshotRepository;
-    runtimePersistenceService = new RuntimePersistenceService({
-      repository: nextRuntimeSnapshotRepository,
-    });
-
+    await ensureVariableState(new DbVariableRepository(input.client));
     const currentSnapshot = gameEngineFacade.getSessionSnapshot();
-    gameEngineFacade = new GameEngineFacade(sessionManager, {
-      variableRepository,
-      variableChangeLogRepository,
-    });
-    const runtimeSnapshot = await runtimeSnapshotRepository.getCurrent();
+    bindPersistenceRepositories(input.client);
+    const runtimeSnapshot = await runtimeSnapshotRepository!.getCurrent();
     const battleStore = useBattleStore();
 
     if (runtimeSnapshot) {
@@ -839,7 +841,6 @@ export const useSessionStore = defineStore("session", () => {
       gameEngineFacade.restoreSessionSnapshot(currentSnapshot);
     }
 
-    toolExecutor = new ToolExecutor(gameEngineFacade);
     snapshot.value = gameEngineFacade.getSessionSnapshot();
     lastPreviousValues.value = new Map();
     await loadLearnedSkills();
@@ -1115,14 +1116,7 @@ export const useSessionStore = defineStore("session", () => {
       try {
         const inventory = varState?.root.inventory;
         if (inventory?.items) {
-          const items = getAllItems();
-          const battleMap = {} as Record<string, number>;
-          for (const [itemId, count] of Object.entries(inventory.items)) {
-            const item = items.get(itemId);
-            if (item?.type === 'consumable' && item.usableInBattle && count > 0) {
-              battleMap[itemId] = count;
-            }
-          }
+          const battleMap = selectBattleItems(inventory.items);
           battleItems = battleMap;
           battleStore.setBattleItems(battleMap);
         }
@@ -1134,59 +1128,43 @@ export const useSessionStore = defineStore("session", () => {
       battleStore.onItemConsumed = async (itemId: string) => {
         if (isTrainingBattle) {
           const currentItems = battleStore._currentBattleItems ?? {};
-          const nextCount = Math.max(0, (currentItems[itemId] ?? 0) - 1);
+          if ((currentItems[itemId] ?? 0) <= 0) throw new Error("道具库存不足。");
+          const nextCount = currentItems[itemId] - 1;
           const nextItems = { ...currentItems };
           if (nextCount === 0) delete nextItems[itemId];
           else nextItems[itemId] = nextCount;
           battleStore.setBattleItems(nextItems);
-          if (battleStore.activeBattle?.currentActorId) {
-            battleStore.rebuildActionMenuForActor(
-              battleStore.activeBattle.currentActorId,
-            );
-          }
           return;
         }
 
-        try {
-          const vs = await variableRepository.getCurrent();
-          if (!vs) return;
-          const currentItems = (vs?.root.inventory.items ?? {}) as Record<string, number>;
-          const cur = currentItems[itemId] ?? 0;
-          const nc = Math.max(0, cur - 1);
-          const up = { ...currentItems };
-          if (nc <= 0) delete up[itemId]; else up[itemId] = nc;
-          const cb = (vs?.root.inventory.battleItems ?? {}) as Record<string, number>;
-          const ub = { ...cb };
-          if (nc <= 0) delete ub[itemId]; else ub[itemId] = nc;
-          const itemConsumeCallId = "item-consume-" + Date.now().toString(36);
-          const pr = variableEngine.applyPatchSet({
-            current: vs,
-            envelope: {
-              request_id: "item-consume-" + itemId,
-              context_version: vs.version,
-              state_hash: vs.stateHash,
-              tool_call_id: itemConsumeCallId,
-              bypassAllowlist: true,
-              patches: [
-                { path: "inventory.items", value: up },
-                { path: "inventory.battleItems", value: ub },
-              ],
-            },
-          });
-          await variableRepository.saveCurrent(pr.next);
-          if (battleStore.activeBattle) {
-            battleStore.setBattleItems(ub);
-            const actorId = battleStore.activeBattle.currentActorId;
-            const actor = battleStore.activeBattle.participants.find(p => p.id === actorId);
-            const actorSkills = actor?.availableSkillIds;
-            battleStore.activeBattle.actionMenu = createDefaultBattleCommandMenuTree(
-              actorSkills ?? undefined,
-              ub,
-            );
-          }
-        } catch {
-          // skip
-        }
+        const vs = await variableRepository.getCurrent();
+        if (!vs) throw new Error("[INVENTORY_UNAVAILABLE] Cannot consume battle item.");
+        const currentItems = (vs?.root.inventory.items ?? {}) as Record<string, number>;
+        const cur = currentItems[itemId] ?? 0;
+        if (cur <= 0) throw new Error("道具库存不足。");
+        const nc = cur - 1;
+        const up = { ...currentItems };
+        if (nc <= 0) delete up[itemId]; else up[itemId] = nc;
+        const ub = { ...vs.root.inventory.battleItems };
+        if (nc === 0) delete ub[itemId];
+        else if (ub[itemId] !== undefined) ub[itemId] = Math.min(ub[itemId], nc);
+        const itemConsumeCallId = "item-consume-" + Date.now().toString(36);
+        const pr = variableEngine.applyPatchSet({
+          current: vs,
+          envelope: {
+            request_id: "item-consume-" + itemId,
+            context_version: vs.version,
+            state_hash: vs.stateHash,
+            tool_call_id: itemConsumeCallId,
+            bypassAllowlist: true,
+            patches: [
+              { path: "inventory.items", value: up },
+              { path: "inventory.battleItems", value: ub },
+            ],
+          },
+        });
+        await variableRepository.saveCurrent(pr.next);
+        battleStore.setBattleItems(selectBattleItems(up));
       };
 
       // Rebuild initial menu with first player's skills
@@ -1299,10 +1277,11 @@ export const useSessionStore = defineStore("session", () => {
     requestId: string;
     userMessageId: string;
     assistantMessageId: string;
+    preRequestState?: CheckpointSnapshotRecord["sessionSnapshot"]["sessionState"];
   }): Promise<OrchestratorService> {
     const chatStore = useChatStore();
     const chatRuntime = chatStore.getActiveChatRuntime();
-    const preRequestState = snapshot.value.sessionState;
+    const preRequestState = options.preRequestState ?? snapshot.value.sessionState;
     const configuredProvider = await createConfiguredProviderClient(
       undefined,
       {
@@ -1567,8 +1546,16 @@ export const useSessionStore = defineStore("session", () => {
     }
   }
 
+  async function finishStoryTurn(result: Awaited<ReturnType<OrchestratorService["runUserTurn"]>>) {
+    useProviderMetadataHistory().record(result.providerMetadata);
+    await useChatStore().refreshMessages();
+    snapshot.value = gameEngineFacade.getSessionSnapshot();
+    variableVersion.value++;
+    await persistRuntimeSnapshot();
+    void maybeSummarizeHistory();
+  }
+
   async function runStoryTurn(userInput: string) {
-    const chatStore = useChatStore();
     beginStoryTurn();
 
     try {
@@ -1584,15 +1571,7 @@ export const useSessionStore = defineStore("session", () => {
         aiVisible: true,
       });
 
-      useProviderMetadataHistory().record(result.providerMetadata);
-
-      await chatStore.refreshMessages();
-      snapshot.value = gameEngineFacade.getSessionSnapshot();
-      variableVersion.value++;
-      await persistRuntimeSnapshot();
-
-      // Trigger summarization asynchronously — failure is non-fatal (handled internally).
-      maybeSummarizeHistory();
+      await finishStoryTurn(result);
 
       return result;
     } finally {
@@ -1623,40 +1602,45 @@ export const useSessionStore = defineStore("session", () => {
       }
       if (!triggerUserMsg) return;
 
-      // Rollback to the latest idle checkpoint
-      await rollbackToLatestIdleCheckpoint();
-      await chatStore.refreshMessages();
-
-      // Cascade deletion: keep messages through trigger user (AI retry) or before trigger user (user retry)
-      const restoredMessages = chatStore.messages;
-      const triggerIdx = restoredMessages.findIndex(
-        m => m.id === triggerUserMsg!.id
+      const repositories = getDbRecoveryRepositories();
+      if (!repositories) throw new Error("[RECOVERY_DB_UNAVAILABLE] Cannot retry without persistence.");
+      const candidates = (await repositories.checkpointRepository.list()).reverse().filter(
+        (record) => record.kind === "idle_checkpoint" &&
+          (record.reason === "before_ai_request" || record.reason === "before_ai_request_retry") &&
+          (record.sessionSnapshot.sessionState === "IDLE" || record.sessionSnapshot.sessionState === "POST_COMBAT_READY") &&
+          record.sessionSnapshot.activeRequestId === null &&
+          record.chatMessages.at(-1)?.id === triggerUserMsg.id,
       );
-      const keepEndIdx = targetMessage.role === "assistant"
-        ? triggerIdx + 1  // AI retry: keep through trigger user
-        : triggerIdx;      // User retry: keep before trigger user
-      const keepMessages = restoredMessages.slice(0, keepEndIdx);
-      const repo = chatStore.getActiveChatRuntime().repository;
-      await repo.replaceAll(keepMessages);
+      const checkpoint = targetMessage.role === "assistant" && targetMessage.request_id
+        ? candidates.find(record => record.metadata?.requestId === targetMessage.request_id)
+        : candidates[0];
+      if (!checkpoint) throw new Error("[CHECKPOINT_NOT_FOUND] No checkpoint for this turn.");
+      const keepMessages = targetMessage.role === "assistant"
+        ? checkpoint.chatMessages
+        : checkpoint.chatMessages.slice(0, -1);
+      const orchestrator = await createRetryOrchestrator(checkpoint.sessionSnapshot.sessionState);
+      await commitCheckpointRestore(getChatPersistenceClient()!, checkpoint, keepMessages);
+      await reloadCommittedCheckpointSnapshot(checkpoint);
       await chatStore.refreshMessages({ replaceHistory: true });
 
       if (targetMessage.role === "assistant") {
         // AI message retry: trigger user message preserved, resume from it
-        const orchestrator = await createRetryOrchestrator();
-        await orchestrator.retryUserTurn({
+        const result = await orchestrator.retryUserTurn({
           userContent: triggerUserMsg.content,
         });
+        await finishStoryTurn(result);
       } else {
-        // User message retry: runStoryTurn recreates the trigger user fresh
-        await runStoryTurn(triggerUserMsg.content);
+        const result = await orchestrator.runUserTurn({ userInput: triggerUserMsg.content });
+        await finishStoryTurn(result);
       }
     } finally {
       endStoryTurn();
     }
   }
 
-  async function createRetryOrchestrator(): Promise<OrchestratorService> {
+  async function createRetryOrchestrator(preRequestState: CheckpointSnapshotRecord["sessionSnapshot"]["sessionState"]): Promise<OrchestratorService> {
     return createStoryOrchestratorService({
+      preRequestState,
       requestId: createStoryTurnId("retry-turn"),
       userMessageId: createStoryTurnId("msg-retry-user"),
       assistantMessageId: createStoryTurnId("msg-retry-assistant"),
@@ -1752,21 +1736,29 @@ export const useSessionStore = defineStore("session", () => {
   async function restoreFromCheckpointSnapshot(
     checkpoint: CheckpointSnapshotRecord,
   ) {
-    const battleStore = useBattleStore();
-
     if (checkpoint.variableValue !== null) {
       await variableRepository.saveCurrent(checkpoint.variableValue);
     }
+    await reloadCommittedCheckpointSnapshot(checkpoint);
+    await persistRuntimeSnapshot();
+  }
 
-    gameEngineFacade.restoreSessionSnapshot(checkpoint.sessionSnapshot);
-    battleStore.restoreBattleSnapshot({
-      pendingBattle: checkpoint.pendingBattle,
-      activeBattle: checkpoint.activeBattle,
+  async function reloadCommittedCheckpointSnapshot(checkpoint: CheckpointSnapshotRecord, client?: DbWorkerClient) {
+    if (client) bindPersistenceRepositories(client);
+    await loadLearnedSkills(true);
+    const restored = sanitizeRuntimeSnapshot({
+      sessionSnapshot: checkpoint.sessionSnapshot,
+      pendingBattle: checkpoint.pendingBattle ?? null,
+      activeBattle: checkpoint.activeBattle ?? null,
+    });
+    gameEngineFacade.restoreSessionSnapshot(restored.sessionSnapshot);
+    useBattleStore().restoreBattleSnapshot({
+      pendingBattle: restored.pendingBattle ?? undefined,
+      activeBattle: restored.activeBattle ?? undefined,
     });
     snapshot.value = gameEngineFacade.getSessionSnapshot();
-    await loadLearnedSkills();
+    lastPreviousValues.value = new Map();
     variableVersion.value++;
-    await persistRuntimeSnapshot();
   }
 
   async function rollbackToLatestIdleCheckpoint(): Promise<RollbackResult> {
@@ -1853,6 +1845,7 @@ export const useSessionStore = defineStore("session", () => {
     markIdleCheckpointForRefreshRecovery,
     recoverFromInterruptedCombat,
     restoreFromCheckpointSnapshot,
+    reloadCommittedCheckpointSnapshot,
     rollbackToLatestIdleCheckpoint,
     retryFromMessage,
     getVariableSnapshot: () => variableRepository.getCurrent(),

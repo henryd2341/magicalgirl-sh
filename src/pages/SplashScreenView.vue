@@ -31,28 +31,6 @@ document.addEventListener("fullscreenchange", () => {
   isFullscreen.value = !!document.fullscreenElement;
 });
 
-// ── Theme (managed inline in system settings modal, passed to App via event or localStorage) ──
-const currentTheme = ref(window.localStorage.getItem("mg-theme") || "e-girl");
-function setTheme(theme: string) {
-  currentTheme.value = theme;
-  window.localStorage.setItem("mg-theme", theme);
-  document.documentElement.dataset.theme = theme;
-}
-
-// ── PixiJS performance settings ──
-const pixiEnabled = ref(window.localStorage.getItem("mg-pixi-enabled") !== "false");
-const pixiBlur = ref(window.localStorage.getItem("mg-pixi-blur") !== "false");
-function togglePixi(val: boolean) {
-  pixiEnabled.value = val;
-  window.localStorage.setItem("mg-pixi-enabled", String(val));
-  window.dispatchEvent(new window.CustomEvent("mg-pixi-toggle", { detail: val }));
-}
-function togglePixiBlurFn(val: boolean) {
-  pixiBlur.value = val;
-  window.localStorage.setItem("mg-pixi-blur", String(val));
-  window.dispatchEvent(new window.CustomEvent("mg-pixi-blur-toggle", { detail: val }));
-}
-
 // ── Navigation ──
 function navigateTo(routeName: string) {
   router.push({ name: routeName });
@@ -122,7 +100,7 @@ function navigateTo(routeName: string) {
       @click.self="showSettings = false"
     >
       <div class="mg-modal-card mg-modal-card--wide">
-        <button class="mg-modal__close" @click="showSettings = false">
+        <button class="mg-modal__close" aria-label="关闭" @click="showSettings = false">
           <i class="fas fa-times"></i>
         </button>
         <h2 class="mg-modal__title">提示词设置</h2>
@@ -139,7 +117,7 @@ function navigateTo(routeName: string) {
       @click.self="showApiSettings = false"
     >
       <div class="mg-modal-card mg-modal-card--wide">
-        <button class="mg-modal__close" @click="showApiSettings = false">
+        <button class="mg-modal__close" aria-label="关闭" @click="showApiSettings = false">
           <i class="fas fa-times"></i>
         </button>
         <h2 class="mg-modal__title">API 设置</h2>
@@ -156,7 +134,7 @@ function navigateTo(routeName: string) {
       @click.self="showSaveManage = false"
     >
       <div class="mg-modal-card mg-modal-card--wide">
-        <button class="mg-modal__close" @click="showSaveManage = false">
+        <button class="mg-modal__close" aria-label="关闭" @click="showSaveManage = false">
           <i class="fas fa-times"></i>
         </button>
         <h2 class="mg-modal__title">载入存档</h2>
@@ -173,51 +151,12 @@ function navigateTo(routeName: string) {
       @click.self="showSystemSettings = false"
     >
       <div class="mg-modal-card">
-        <button class="mg-modal__close" @click="showSystemSettings = false">
+        <button class="mg-modal__close" aria-label="关闭" @click="showSystemSettings = false">
           <i class="fas fa-times"></i>
         </button>
         <h2 class="mg-modal__title">系统设置</h2>
         <div class="mg-modal__body">
-          <div class="mg-system-settings">
-            <div class="mg-sys-section">
-              <h3>主题切换</h3>
-              <div class="mg-theme-options">
-                <button
-                  v-for="theme in [
-                    { id: 'e-girl', label: 'E-girl / E-boy', icon: 'fa-heart' },
-                    { id: 'kidcore', label: 'Kidcore', icon: 'fa-star' },
-                    {
-                      id: 'pastel-brutalism',
-                      label: 'Pastel Brutalism',
-                      icon: 'fa-square',
-                    },
-                  ]"
-                  :key="theme.id"
-                  class="mg-theme-btn"
-                  :class="{ 'mg-theme-btn--active': currentTheme === theme.id }"
-                  @click="setTheme(theme.id)"
-                >
-                  <i :class="`fas ${theme.icon}`"></i>
-                  {{ theme.label }}
-                </button>
-              </div>
-            </div>
-            <SystemSettingsPanel />
-            <div class="mg-sys-section">
-              <h3><i class="fas fa-bolt"></i> 性能设置</h3>
-              <p class="mg-sys-section__hint">PixiJS WebGL 背景特效对首次加载影响较大，可在低性能设备上关闭。</p>
-              <label class="mg-toggle">
-                <input type="checkbox" :checked="pixiEnabled" @change="togglePixi(($event.target as HTMLInputElement).checked)" />
-                <span class="mg-toggle__slider"></span>
-                <span class="mg-toggle__label">PixiJS 背景特效</span>
-              </label>
-              <label class="mg-toggle" :class="{ 'mg-toggle--disabled': !pixiEnabled }">
-                <input type="checkbox" :checked="pixiBlur" :disabled="!pixiEnabled" @change="togglePixiBlurFn(($event.target as HTMLInputElement).checked)" />
-                <span class="mg-toggle__slider"></span>
-                <span class="mg-toggle__label">背景模糊动效</span>
-              </label>
-            </div>
-          </div>
+          <SystemSettingsPanel />
         </div>
       </div>
     </div>
@@ -231,7 +170,7 @@ function navigateTo(routeName: string) {
 
 .mg-splash {
   position: relative;
-  min-height: 100vh;
+  min-height: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;

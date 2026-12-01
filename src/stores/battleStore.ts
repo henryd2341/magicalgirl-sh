@@ -47,7 +47,9 @@ export const useBattleStore = defineStore("battle", {
     latestActionReceipt: null as BattleActionReceipt | null,
     actionSerial: 0,
     battleGeneration: 0,
-    onItemConsumed: null as ((itemId: string) => void) | null,
+    onItemConsumed: null as ((itemId: string) => void | Promise<void>) | null,
+    itemConsumptionPending: false,
+    itemConsumptionError: "",
     _currentBattleItems: null as Record<string, number> | null,
   }),
   actions: {
@@ -64,6 +66,7 @@ export const useBattleStore = defineStore("battle", {
       this.latestActionReceipt = null;
       this.activeBattle = null;
       this.onItemConsumed = null;
+      this.itemConsumptionError = "";
       this._currentBattleItems = null;
     },
     startBattle(playerParty: BattleParticipant[]) {
@@ -110,7 +113,8 @@ export const useBattleStore = defineStore("battle", {
 
       this.pendingBattle = null;
     },
-    selectMenuNode(nodeId: string) {
+    selectMenuNode(nodeId: string): void | Promise<void> {
+      if (this.itemConsumptionPending) return;
       if (this.activeBattle === null || this.activeBattle.actionMenu == null) {
         return;
       }
@@ -166,8 +170,7 @@ export const useBattleStore = defineStore("battle", {
                 targetType,
                 this.activeBattle.currentActorId,
               );
-            this.confirmSelectedAction();
-            return;
+            return this.confirmSelectedAction();
           }
 
           // For single_ally, store expected target side for validation
@@ -204,8 +207,7 @@ export const useBattleStore = defineStore("battle", {
                 targetType,
                 this.activeBattle.currentActorId,
               );
-            this.confirmSelectedAction();
-            return;
+            return this.confirmSelectedAction();
           }
 
           // For single_ally, store expected target side for validation
@@ -230,17 +232,19 @@ export const useBattleStore = defineStore("battle", {
       }
 
       if (definition.selectionMode === "none") {
-        this.confirmSelectedAction();
+        return this.confirmSelectedAction();
       }
     },
     returnToRootMenu() {
+      if (this.itemConsumptionPending) return;
       if (this.activeBattle === null) {
         return;
       }
 
       this.activeBattle.currentMenuNodeId = null;
     },
-    selectTarget(targetId: string) {
+    selectTarget(targetId: string): void | Promise<void> {
+      if (this.itemConsumptionPending) return;
       if (
         this.activeBattle === null ||
         this.activeBattle.selectedActionId == null
@@ -301,9 +305,9 @@ export const useBattleStore = defineStore("battle", {
       }
 
       this.activeBattle.selectedTargetId = targetId;
-      this.confirmSelectedAction();
+      return this.confirmSelectedAction();
     },
-    selectAction(actionId: string) {
+    selectAction(actionId: string): void | Promise<void> {
       if (this.activeBattle === null || this.activeBattle.actionMenu == null) {
         return;
       }
@@ -317,7 +321,7 @@ export const useBattleStore = defineStore("battle", {
         return;
       }
 
-      this.selectMenuNode(matchingNode);
+      return this.selectMenuNode(matchingNode);
     },
     selectSwapParticipants({
       swapOutParticipantId,
@@ -335,7 +339,7 @@ export const useBattleStore = defineStore("battle", {
       this.activeBattle.selectedSwapInParticipantId =
         swapInParticipantId ?? null;
       this.activeBattle.swapPhase = "idle";
-      this.confirmSelectedAction();
+      return this.confirmSelectedAction();
     },
     selectSwapOut(participantId: string) {
       if (this.activeBattle == null) return;
@@ -399,6 +403,7 @@ export const useBattleStore = defineStore("battle", {
       });
     },
     cancelSwap() {
+      if (this.itemConsumptionPending) return;
       if (this.activeBattle == null) return;
       this.activeBattle.swapPhase = "idle";
       this.activeBattle.selectedActionId = null;
@@ -407,28 +412,44 @@ export const useBattleStore = defineStore("battle", {
       this.activeBattle.selectedSwapInParticipantId = null;
       this.activeBattle.currentMenuNodeId = null;
     },
-    confirmSelectedAction() {
-      if (this.activeBattle === null) {
-        return;
-      }
+    confirmSelectedAction(): void | Promise<void> {
+      if (this.activeBattle === null || this.itemConsumptionPending) return;
 
       const previous = this.activeBattle;
+      const generation = this.battleGeneration;
       const trace: BattleTraceCollector = {};
-      this.activeBattle = resolveSelectedBattleAction(previous, trace);
-      this.recordActionReceipt(previous, trace);
-
-      // Handle item consumption
-      if (this.activeBattle.consumedItemId && this.onItemConsumed) {
-        this.onItemConsumed(this.activeBattle.consumedItemId);
-        this.activeBattle.consumedItemId = null;
+      const next = resolveSelectedBattleAction(previous, trace);
+      const commit = () => {
+        if (this.battleGeneration !== generation || this.activeBattle !== previous) return;
+        if (this.onItemConsumed) next.consumedItemId = null;
+        this.activeBattle = next;
+        this.recordActionReceipt(previous, trace);
+        if (this.activeBattle.currentActorId) {
+          this.rebuildActionMenuForActor(this.activeBattle.currentActorId);
+        }
+      };
+      this.itemConsumptionError = "";
+      if (next.consumedItemId && this.onItemConsumed) {
+        const failed = (error: unknown) => {
+          if (this.battleGeneration === generation) {
+            this.itemConsumptionError = `道具保存失败，本次行动未执行：${error instanceof Error ? error.message : String(error)}`;
+          }
+        };
+        try {
+          const saving = this.onItemConsumed(next.consumedItemId);
+          if (saving instanceof Promise) {
+            this.itemConsumptionPending = true;
+            return saving.then(commit).catch(failed).finally(() => { this.itemConsumptionPending = false; });
+          }
+        } catch (error) {
+          failed(error);
+          return;
+        }
       }
-
-      // Rebuild menu for next player actor
-      if (this.activeBattle.currentActorId) {
-        this.rebuildActionMenuForActor(this.activeBattle.currentActorId);
-      }
+      commit();
     },
     resolveNextEnemyAction() {
+      if (this.itemConsumptionPending) return;
       if (this.activeBattle === null) {
         return;
       }

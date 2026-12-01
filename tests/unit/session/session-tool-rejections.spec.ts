@@ -1,3 +1,8 @@
+import { DbWorkerClient, createInProcessDbWorkerEndpoint } from "@/persistence/dbClient";
+import { configureChatPersistenceClient, resetChatPersistenceClient } from "@/persistence/chatRuntime";
+import { createDbWorkerRuntime } from "@/workers/db.worker";
+import { useChatStore } from "@/stores/chatStore";
+import type { CheckpointSnapshotRecord } from "@/types/recovery";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { useSessionStore } from "@/stores/sessionStore";
@@ -17,9 +22,34 @@ vi.mock("@/orchestrator/providerSettings", async importOriginal => {
 });
 
 beforeEach(() => { setActivePinia(createPinia()); fake.calls = []; });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); resetChatPersistenceClient(); });
 
 describe("configured fake execution boundary", () => {
+  it.each(["IDLE", "POST_COMBAT_READY"] as const)("uses the restored %s state for retry provider tools, not the current state", async targetState => {
+    const client = new DbWorkerClient(createInProcessDbWorkerEndpoint(createDbWorkerRuntime()));
+    await client.initialize();
+    configureChatPersistenceClient(client);
+    const session = useSessionStore();
+    const chat = useChatStore();
+    await chat.configurePersistence({ client });
+    await session.configurePersistence({ client });
+    const checkpoint: CheckpointSnapshotRecord = {
+      id: "setup", kind: "idle_checkpoint", snapshotVersion: 1, createdAt: "now", reason: "setup",
+      sessionSnapshot: { sessionState: targetState, activeRequestId: null, pipelineState: null },
+      variableValue: await session.getVariableSnapshot(), chatMessages: [],
+    };
+    await session.restoreFromCheckpointSnapshot(checkpoint);
+    await session.runStoryTurn("first");
+    const target = chat.messages.find(message => message.role === "assistant")!;
+    await session.restoreFromCheckpointSnapshot({ ...checkpoint,
+      sessionSnapshot: { ...checkpoint.sessionSnapshot, sessionState: targetState === "IDLE" ? "POST_COMBAT_READY" : "IDLE" },
+    });
+    fake.calls = [{ tool_name: "trigger_battle", input: { encounter_id: "retry-encounter", enemies: [{ enemy_id: "1", count: 1 }], narrative_reason: "test" } }];
+    await session.retryFromMessage(target.id);
+    expect(session.snapshot.sessionState).toBe(targetState === "IDLE" ? "COMBAT_PENDING" : "IDLE");
+    expect(useBattleStore().pendingBattle?.encounterId ?? null).toBe(targetState === "IDLE" ? "retry-encounter" : null);
+  });
+
   it.each(["structure", "update-input", "battle-input", "skill-input", "save", "battle-callback", "missing-skill", "unsupported"])(
     "%s retains its real write boundary", async scenario => {
       const session = useSessionStore();

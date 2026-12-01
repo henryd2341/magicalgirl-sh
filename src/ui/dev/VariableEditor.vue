@@ -115,21 +115,6 @@ function toggleExpand(node: TreeNode) {
   node.expanded = !node.expanded;
 }
 
-function isChildOf(node: TreeNode, parent: TreeNode): boolean {
-  return node.path.startsWith(parent.path + ".") && node.depth > parent.depth;
-}
-
-function visibleChildren(parent: TreeNode): TreeNode[] {
-  const idx = nodes.value.indexOf(parent);
-  const result: TreeNode[] = [];
-  for (let i = idx + 1; i < nodes.value.length; i++) {
-    const child = nodes.value[i];
-    if (child.depth <= parent.depth) break;
-    if (child.depth === parent.depth + 1) result.push(child);
-  }
-  return result;
-}
-
 function startEdit(node: TreeNode) {
   node.editing = true;
   if (node.type === "boolean") {

@@ -81,6 +81,22 @@ async function* streamParts(
 }
 
 describe("AiSdkProviderClient", () => {
+  it.each([true, false])("handles SDK reasoning deltas and resolves metadata (showReasoning=%s)", async showReasoning => {
+    const metadata = { test: { tokens: 3 } };
+    aiSdkMocks.streamText.mockReturnValue({
+      fullStream: streamParts([{ type: "reasoning-delta", text: "thinking" }, { type: "text-delta", text: "answer" }, { type: "finish", finishReason: "stop" }]),
+      providerMetadata: Promise.resolve(metadata),
+    });
+    const client = new AiSdkProviderClient({ providerName: "test", baseURL: "https://example.test", model: "test", showReasoning, harnessDeps: createHarnessDeps() });
+    const onTextChunk = vi.fn();
+    const onReasoningChunk = vi.fn();
+    const result = await client.stream(createRequest(), { onTextChunk, onReasoningChunk });
+    expect(onTextChunk).toHaveBeenCalledWith("answer");
+    expect(onReasoningChunk).toHaveBeenCalledTimes(showReasoning ? 1 : 0);
+    expect(result.providerMetadata).toEqual(metadata);
+    expect(result.providerMetadata).not.toBeInstanceOf(Promise);
+  });
+
   beforeEach(() => {
     aiSdkMocks.generateText.mockReset();
     aiSdkMocks.streamText.mockReset();
@@ -111,8 +127,8 @@ describe("AiSdkProviderClient", () => {
   it("streams AI SDK text parts into provider callbacks", async () => {
     aiSdkMocks.streamText.mockReturnValue({
       fullStream: streamParts([
-        { type: "text", text: "旧校舍的门" },
-        { type: "text", text: "轻轻打开。" },
+        { type: "text-delta", text: "旧校舍的门" },
+        { type: "text-delta", text: "轻轻打开。" },
         { type: "finish", finishReason: "stop" },
       ]),
     });

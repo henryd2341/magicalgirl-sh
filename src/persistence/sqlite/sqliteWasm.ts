@@ -1,4 +1,5 @@
 /* eslint-disable no-unused-vars */
+/* global process */
 
 import sqlite3InitModule from "@sqliteai/sqlite-wasm";
 import sqlite3WasmUrl from "@sqliteai/sqlite-wasm/sqlite3.wasm?url";
@@ -137,17 +138,12 @@ export async function createSqliteDatabase(
   const opfsAvailable = typeof sqlite3.oo1.OpfsDb === "function";
 
   if (storage === "opfs-preferred" && sqlite3.oo1.OpfsDb) {
-    try {
-      return wrapDatabase({
-        db: new sqlite3.oo1.OpfsDb(persistentFilename, "c"),
-        storageMode: "opfs",
-        filename: persistentFilename,
-        opfsAvailable,
-      });
-    } catch {
-      // Fall through to the in-memory database when the browser lacks OPFS
-      // requirements such as Worker support or SharedArrayBuffer.
-    }
+    return wrapDatabase({
+      db: new sqlite3.oo1.OpfsDb(persistentFilename, "c"),
+      storageMode: "opfs",
+      filename: persistentFilename,
+      opfsAvailable,
+    });
   }
 
   return wrapDatabase({

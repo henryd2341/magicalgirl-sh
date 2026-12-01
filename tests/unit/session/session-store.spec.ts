@@ -364,6 +364,49 @@ describe("sessionStore", () => {
     return { sessionStore, battleStore };
   }
 
+  it.each([0, 1])("keeps other consumables available without changing their persistent allocation=%s", async allocation => {
+    const battleItems = allocation ? { "2": allocation } : {};
+    vi.mocked(mockVarRepo.getCurrent).mockResolvedValue(
+      makeVarState({ inventory: { items: { "1": 1, "2": 3 }, battleItems } }),
+    );
+    const session = useSessionStore();
+    const battle = useBattleStore();
+    battle.stagePendingEncounter({ encounterId: "story-test", narrativeReason: "test", enemies: [], source: "story" });
+    session.enterCombatPending();
+    await session.startBattle([]);
+    expect(battle._currentBattleItems).toEqual({ "1": 1, "2": 3 });
+    await battle.onItemConsumed?.("1");
+    expect(battle._currentBattleItems).toEqual({ "2": 3 });
+    expect(JSON.stringify(battle.activeBattle!.actionMenu)).toContain('item-action-2');
+    expect(vi.mocked(mockVarRepo.saveCurrent).mock.calls.at(-1)![0].root.inventory.items).toEqual({ "2": 3 });
+    expect(vi.mocked(mockVarRepo.saveCurrent).mock.calls.at(-1)![0].root.inventory.battleItems).toEqual(battleItems);
+    vi.mocked(mockVarRepo.saveCurrent).mockRejectedValueOnce(new Error("disk full"));
+    await expect(battle.onItemConsumed?.("2")).rejects.toThrow("disk full");
+    expect(battle._currentBattleItems).toEqual({ "2": 3 });
+  });
+
+  it("rejects a stale story item selection without saving or settling the battle", async () => {
+    vi.mocked(mockVarRepo.getCurrent).mockResolvedValue(
+      makeVarState({ inventory: { items: { "1": 1 }, battleItems: {} } }),
+    );
+    const session = useSessionStore();
+    const battle = useBattleStore();
+    battle.stagePendingEncounter({ encounterId: "stale-item", narrativeReason: "test", enemies: [{ enemy_id: "1", count: 1 }], source: "story" });
+    session.enterCombatPending();
+    await session.startBattle([{ id: "hero", side: "player", displayName: "hero", hp: { current: 20, max: 100 }, mp: { current: 10, max: 10 }, isDown: false, isActive: true }]);
+    vi.mocked(mockVarRepo.getCurrent).mockResolvedValue(makeVarState());
+    vi.mocked(mockVarRepo.saveCurrent).mockClear();
+    battle.activeBattle!.selectedActionId = "basic-item";
+    battle.activeBattle!.selectedContentId = "1";
+    const icons = battle.activeBattle!.pressTurn.icons.length;
+    await battle.selectTarget("hero");
+    expect(battle.itemConsumptionError).toContain("道具库存不足");
+    expect(battle.activeBattle!.participants.find(p => p.id === "hero")!.hp.current).toBe(20);
+    expect(battle.activeBattle!.pressTurn.icons).toHaveLength(icons);
+    expect(battle.latestActionReceipt).toBeNull();
+    expect(mockVarRepo.saveCurrent).not.toHaveBeenCalled();
+  });
+
   it("keeps training item consumption inside the temporary battle inventory", async () => {
     vi.mocked(mockVarRepo.getCurrent).mockResolvedValue(
       makeVarState({ inventory: { items: { potion: 2 }, battleItems: { potion: 2 } } }),

@@ -24,15 +24,23 @@ body {
 }
 
 #app {
+  display: flex;
+  flex-direction: column;
   height: 100%;
   overflow: hidden;
 }
 
 // Full-viewport shell — carries theme background pattern
 .mg-app-shell-frame {
-  min-height: 100dvh;
+  flex: 1;
+  min-height: 0;
   overflow: hidden;
   background-color: var(--mg-bg, #1a1a1a);
+}
+
+.mg-app-shell {
+  height: 100%;
+  overflow-y: auto;
 }
 
 .mg-app-shell-frame, .mg-app-shell {

@@ -28,17 +28,21 @@ export class RuntimePersistenceService {
   public saveCurrent(
     input: SaveRuntimeSnapshotInput,
   ): Promise<void> {
-    const sanitized = sanitizeRuntimeSnapshot(input);
-    const record: RuntimeSnapshotRecord = {
-      id: "current",
-      updatedAt: this.now(),
-      sessionSnapshot: sanitized.sessionSnapshot,
-      pendingBattle: toJsonData(sanitized.pendingBattle),
-      activeBattle: toJsonData(sanitized.activeBattle),
-    };
-
-    return this.repository.saveCurrent(record);
+    return this.repository.saveCurrent(createRuntimeSnapshotRecord(input, this.now()));
   }
+}
+
+export function createRuntimeSnapshotRecord(
+  input: SaveRuntimeSnapshotInput,
+  updatedAt: string = new Date().toISOString(),
+): RuntimeSnapshotRecord {
+  const sanitized = sanitizeRuntimeSnapshot(input);
+  return {
+    id: "current", updatedAt,
+    sessionSnapshot: sanitized.sessionSnapshot,
+    pendingBattle: toJsonData(sanitized.pendingBattle),
+    activeBattle: toJsonData(sanitized.activeBattle),
+  };
 }
 
 function isTrainingSource(

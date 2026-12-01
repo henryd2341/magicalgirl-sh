@@ -55,6 +55,42 @@ describe("battleStore", () => {
     setActivePinia(createPinia());
   });
 
+  it.each([false, true])("waits for item persistence and keeps the action retryable on failure=%s", async (fails) => {
+    const store = startTestBattle();
+    const actor = store.activeBattle!.participants[0]!;
+    actor.hp.current = 20;
+    store.activeBattle!.selectedActionId = "basic-item";
+    store.activeBattle!.selectedContentId = "1";
+    let finish!: () => void;
+    store.onItemConsumed = vi.fn(() => new Promise<void>((resolve, reject) => {
+      finish = () => fails ? reject(new Error("disk full")) : resolve();
+    }));
+    const icons = store.activeBattle!.pressTurn.icons.length;
+    const action = store.selectTarget(actor.id);
+    expect(store.itemConsumptionPending).toBe(true);
+    expect(actor.hp.current).toBe(20);
+    expect(store.latestActionReceipt).toBeNull();
+    store.selectTarget(actor.id);
+    store.selectAction("attack");
+    expect(store.onItemConsumed).toHaveBeenCalledTimes(1);
+    expect(store.activeBattle!.selectedActionId).toBe("basic-item");
+    finish();
+    await action;
+    expect(store.itemConsumptionPending).toBe(false);
+    if (fails) {
+      expect(store.itemConsumptionError).toContain("disk full");
+      expect(store.activeBattle!.participants[0]!.hp.current).toBe(20);
+      expect(store.activeBattle!.pressTurn.icons).toHaveLength(icons);
+      expect(store.latestActionReceipt).toBeNull();
+      store.onItemConsumed = vi.fn().mockResolvedValue(undefined);
+      await store.selectTarget(actor.id);
+    }
+    expect(store.activeBattle!.participants[0]!.hp.current).toBeGreaterThan(20);
+    expect(store.activeBattle!.pressTurn.icons).toHaveLength(icons - 1);
+    expect(store.latestActionReceipt?.actionId).toBe("basic-item");
+    expect(store.itemConsumptionError).toBe("");
+  });
+
   it("starts idle and can stage a structured pending battle snapshot for the overlay entrypoint", () => {
     const store = useBattleStore();
 
@@ -916,6 +952,7 @@ describe("battleStore", () => {
   });
 
   it("can settle a complete deterministic battle without AI orchestration", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
     const store = useBattleStore();
 
     store.stagePendingEncounter({

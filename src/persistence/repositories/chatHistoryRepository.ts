@@ -5,6 +5,7 @@ import type { ChatMessage } from "@/types/chat";
 
 export interface ChatHistoryRepository {
   save(message: ChatMessage): Promise<void>;
+  commitSummary(message: ChatMessage, hiddenMessageIds: string[]): Promise<void>;
   getById(id: string): Promise<ChatMessage | null>;
   list(): Promise<ChatMessage[]>;
   replaceAll(messages: ChatMessage[]): Promise<void>;
@@ -16,6 +17,16 @@ export class InMemoryChatHistoryRepository implements ChatHistoryRepository {
 
   public async save(message: ChatMessage): Promise<void> {
     this.records.set(message.id, { ...message });
+  }
+
+  public async commitSummary(message: ChatMessage, hiddenMessageIds: string[]): Promise<void> {
+    const updates = hiddenMessageIds.map((id) => {
+      const source = this.records.get(id);
+      if (!source || id === message.id) throw new Error(`Invalid summary source message: ${id}`);
+      return { ...source, ai_visible: false };
+    });
+    this.records.set(message.id, { ...message });
+    for (const source of updates) this.records.set(source.id, source);
   }
 
   public async getById(id: string): Promise<ChatMessage | null> {
@@ -62,6 +73,10 @@ export class DbChatHistoryRepository implements ChatHistoryRepository {
 
   public async save(message: ChatMessage): Promise<void> {
     await this.client.saveChatMessage(message);
+  }
+
+  public async commitSummary(message: ChatMessage, hiddenMessageIds: string[]): Promise<void> {
+    await this.client.commitChatSummary(message, hiddenMessageIds);
   }
 
   public async getById(id: string): Promise<ChatMessage | null> {

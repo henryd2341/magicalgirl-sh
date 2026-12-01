@@ -1,27 +1,25 @@
 <script setup lang="ts">
 import { useGameDialog } from "@/composables/useGameDialog";
-import { onMounted, onUnmounted } from "vue";
+import { ref, watch } from "vue";
 
 const { state, handleConfirm, handleCancel } = useGameDialog();
 
-function onKeydown(e: KeyboardEvent) {
-  if (!state.visible) return;
-  if (e.key === "Escape") {
-    e.preventDefault();
-    handleCancel();
-  } else if (e.key === "Enter") {
-    e.preventDefault();
-    handleConfirm();
-  }
+const dialog = ref<HTMLElement>();
+function keepFocus(event: KeyboardEvent) {
+  const buttons = dialog.value!.querySelectorAll("button");
+  const first = buttons[0], last = buttons[buttons.length - 1];
+  if (document.activeElement !== (event.shiftKey ? first : last)) return;
+  event.preventDefault();
+  (event.shiftKey ? last : first).focus();
 }
-
-onMounted(() => {
-  document.addEventListener("keydown", onKeydown);
-});
-
-onUnmounted(() => {
-  document.removeEventListener("keydown", onKeydown);
-});
+watch(() => state.visible, (visible, _, onCleanup) => {
+  if (!visible) return;
+  const previousFocus = document.activeElement;
+  dialog.value?.querySelector("button")?.focus();
+  onCleanup(() => {
+    if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus();
+  });
+}, { flush: "post" });
 </script>
 
 <template>
@@ -30,8 +28,8 @@ onUnmounted(() => {
     class="mg-modal-overlay"
     @click.self="handleCancel"
   >
-    <div class="mg-modal-card game-dialog">
-      <h2 class="mg-modal__title">
+    <div ref="dialog" class="mg-modal-card game-dialog" role="dialog" aria-modal="true" aria-labelledby="game-dialog-title" @keydown.esc.stop.prevent="handleCancel" @keydown.tab="keepFocus">
+      <h2 id="game-dialog-title" class="mg-modal__title">
         <i :class="state.type === 'alert' ? 'fas fa-info-circle' : 'fas fa-question-circle'"></i>
         {{ state.type === "alert" ? "提示" : "确认" }}
       </h2>

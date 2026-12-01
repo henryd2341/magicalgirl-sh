@@ -14,6 +14,7 @@ import {
   normalizeCurrentActorId,
 } from "@/engine/battle/battleTurnQueue";
 import {
+  consumeAllIcons,
   createPressTurnStateForSide,
   getActingParticipantIdsForSide,
   isPressTurnExhausted,
@@ -313,7 +314,8 @@ function triggersEnemyTurnInterruption(
   outcomes: readonly BattleActionOutcome[],
 ): boolean {
   return target.accessoryEffects?.includes("miss_consume_all") === true
-    && outcomes.some((outcome) => outcome.type === "miss" || outcome.type === "block");
+    && outcomes.some((outcome) => outcome.finalTargetId === target.id
+      && (outcome.type === "miss" || outcome.type === "block"));
 }
 
 // ── Core attack outcome builder ──
@@ -414,8 +416,18 @@ export function buildAttackOutcomes(
     }
     const affinityOutcome = resolveAffinityOutcomeType(mergedAffinities, skillElement);
     if (affinityOutcome.outcomeType != null) {
-      outcomes.push({ ...baseOutcome, type: affinityOutcome.outcomeType, tags: [], preventedBy: affinityOutcome.preventedBy });
-      break;
+      const kind = affinityOutcome.outcomeType;
+      const damage = kind === "block" ? 0 : damageForHit(params.affinity.normal).damage;
+      outcomes.push({
+        ...baseOutcome, type: kind, tags: [], preventedBy: affinityOutcome.preventedBy,
+        ...(kind === "absorb" && !target.isDown ? { hpDelta: damage } : {}),
+      });
+      if (kind === "reflect" && damage > 0) outcomes.push({
+        ...baseOutcome, type: kind, tags: [], finalTargetId: actor.id,
+        hpDelta: -damage, preventedBy: "reflect",
+      });
+      if (kind === "block") break;
+      continue;
     }
     const multiplier = isGuarding && affinityResult === "weak" ? params.affinity.normal
       : resolveAffinityMultiplier(mergedAffinities, skillElement, params.affinity);
@@ -1508,7 +1520,8 @@ export function resolveNextEnemyAction(
   );
   const settledSnapshot = {
     ...actionSnapshot,
-    pressTurn: settlement.after,
+    pressTurn: actionTargets.some((target) => triggersEnemyTurnInterruption(target, actionOutcomes))
+      ? consumeAllIcons(actionSnapshot.pressTurn) : settlement.after,
   };
   if (isPressTurnExhausted(settledSnapshot.pressTurn)) {
     return finishEnemyTurn(settledSnapshot);
@@ -2339,7 +2352,16 @@ export function resolveSelectedBattleActionToResolution(
         const affinityOutcome = element === BATTLE_ELEMENTS.None ? { outcomeType: null }
           : resolveAffinityOutcomeType(affinities, element);
         if (affinityOutcome.outcomeType != null) {
-          outcomes.push({ ...base, type: affinityOutcome.outcomeType, tags: [], preventedBy: affinityOutcome.preventedBy });
+          const kind = affinityOutcome.outcomeType;
+          const damage = guardDamage(Math.round(itemContent.damageFixed * params.affinity.normal));
+          outcomes.push({
+            ...base, type: kind, tags: [], preventedBy: affinityOutcome.preventedBy,
+            ...(kind === "absorb" && !target.isDown ? { hpDelta: damage } : {}),
+          });
+          if (kind === "reflect") outcomes.push({
+            ...base, type: kind, tags: [], finalTargetId: actorId,
+            hpDelta: -damage, preventedBy: "reflect",
+          });
         } else {
           const multiplier = element === BATTLE_ELEMENTS.None || (guarding && affinity === "weak")
             ? params.affinity.normal : resolveAffinityMultiplier(affinities, element, params.affinity);

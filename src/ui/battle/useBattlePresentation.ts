@@ -43,19 +43,30 @@ export function useBattlePresentation(store: ReturnType<typeof useBattleStore>, 
     },
   });
 
-  async function run(action: () => void): Promise<void> {
-    if (busy.value) return;
+  async function run(action: () => void | Promise<void>): Promise<void> {
+    if (busy.value || store.itemConsumptionPending) return;
     const before = store.activeBattle;
-    if (!before) { action(); return; }
+    if (!before) { await action(); return; }
     const serial = store.actionSerial;
-    if (effectiveMode.value === "off" || inspections || document.hidden) { action(); return; }
+    if (effectiveMode.value === "off" || inspections || document.hidden) {
+      const result = action();
+      if (result instanceof Promise) {
+        busy.value = true;
+        ready = result;
+        try { await result; } finally { busy.value = false; }
+      }
+      return;
+    }
     const captured = cloneBattlePresentationData(before);
     const token = ++generation;
     busy.value = true;
     held.value = captured;
     ready = new Promise(resolve => { release = resolve; });
     resolving = true;
-    try { action(); }
+    try {
+      const result = action();
+      if (result instanceof Promise) await result;
+    }
     catch (error) { skip(); throw error; }
     finally { resolving = false; }
     const receipt = store.latestActionReceipt;

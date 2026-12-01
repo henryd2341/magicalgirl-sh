@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { defineComponent, h, inject, nextTick, toRaw } from "vue";
-import { render } from "@testing-library/vue";
+import { fireEvent, render, screen } from "@testing-library/vue";
+import BattleOverlay from "@/ui/battle/BattleOverlay.vue";
 import { useBattleStore } from "@/stores/battleStore";
 import { resolveNextEnemyAction, resolveSelectedBattleAction } from "@/engine/battle/battleResolver";
 import { BATTLE_ELEMENTS, type BattleActionTrace, type BattleSnapshot, type BattleTraceCollector } from "@/types/battle";
@@ -183,6 +184,48 @@ describe("display-only action lane", () => {
     const wrapper = render(defineComponent({ setup() { lane = useBattlePresentation(store, () => player); return () => h(inspection); } }));
     return { store, lane, player, wrapper, openInspection, get input() { return input!; }, finish: () => finish() };
   }
+  it("shows a retryable save error in the actual battle overlay without spending the item action", async () => {
+    setBattleEffects("off");
+    const store = useBattleStore();
+    store.activeBattle = battle();
+    store.activeBattle.selectedActionId = "basic-item";
+    store.activeBattle.selectedContentId = "1";
+    store.activeBattle.swapPhase = "idle";
+    store.activeBattle._targetTypeHint = "single_ally";
+    store.activeBattle.participants[0]!.hp.current = 20;
+    store.onItemConsumed = vi.fn().mockRejectedValue(new Error("disk full"));
+    const view = render(BattleOverlay, { global: { stubs: { BattleEffectsLayer: defineComponent({ setup(_, { expose }) { expose({ cancel: vi.fn(), play: vi.fn().mockResolvedValue(undefined) }); return () => h("div"); } }) } } });
+    await fireEvent.click(view.container.querySelector(".battle-party-card")!);
+    expect(await screen.findByRole("alert")).toHaveTextContent("道具保存失败，本次行动未执行：disk full");
+    expect(store.activeBattle.participants[0]!.hp.current).toBe(20);
+    expect(store.activeBattle.pressTurn.icons).toHaveLength(1);
+    await vi.waitFor(() => expect(view.container.querySelector(".battle-party-card")).not.toBeDisabled());
+  });
+  it.each(["standard", "off"] as const)("waits for item saving with effects %s and blocks duplicate input", async (mode) => {
+    setBattleEffects(mode);
+    const c = setup();
+    c.store.activeBattle!.selectedActionId = "basic-item";
+    c.store.activeBattle!.selectedContentId = "1";
+    c.store.activeBattle!.selectedTargetId = "p";
+    c.store.activeBattle!.participants[0]!.hp.current = 20;
+    let finishSave!: () => void;
+    c.store.onItemConsumed = vi.fn(() => new Promise<void>(resolve => { finishSave = resolve; }));
+    const work = c.lane.run(() => c.store.confirmSelectedAction());
+    expect(c.lane.busy.value).toBe(true);
+    expect(c.store.activeBattle!.participants[0]!.hp.current).toBe(20);
+    const duplicate = vi.fn();
+    await c.lane.run(duplicate);
+    expect(duplicate).not.toHaveBeenCalled();
+    finishSave();
+    await vi.waitFor(() => expect(c.store.activeBattle!.participants[0]!.hp.current).toBeGreaterThan(20));
+    if (mode === "standard") {
+      await vi.waitFor(() => expect(c.player.play).toHaveBeenCalledTimes(1));
+      c.finish();
+    }
+    await work;
+    expect(c.lane.busy.value).toBe(false);
+    expect(c.store.onItemConsumed).toHaveBeenCalledTimes(1);
+  });
   it("holds all HUD fields and full logs, settles canonically once and reveals only on impact", async () => {
     const context = setup(); const before = structuredClone(toRaw(context.store.activeBattle!));
     const work = context.lane.run(() => context.store.confirmSelectedAction());

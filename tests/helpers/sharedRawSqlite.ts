@@ -7,6 +7,7 @@ import type {
 type Row = Record<string, unknown>;
 
 class SharedRawSqliteDatabase implements RawSqliteDatabase {
+  private transaction: Map<string, Row[]> | null = null;
   private readonly tables: Map<string, Row[]>;
 
   public constructor(tables: Map<string, Row[]>) {
@@ -17,6 +18,20 @@ class SharedRawSqliteDatabase implements RawSqliteDatabase {
     const sql = typeof input === "string" ? input : input.sql;
     const bind = typeof input === "string" ? [] : (input.bind ?? []);
     const normalized = sql.replace(/\s+/g, " ").trim().toLowerCase();
+
+    if (normalized === "begin transaction") {
+      this.transaction = structuredClone(this.tables);
+      return;
+    }
+    if (normalized === "commit") { this.transaction = null; return; }
+    if (normalized === "rollback") {
+      if (this.transaction) {
+        this.tables.clear();
+        for (const [name, rows] of this.transaction) this.tables.set(name, rows);
+      }
+      this.transaction = null;
+      return;
+    }
 
     if (
       normalized.startsWith("create table") ||

@@ -35,7 +35,7 @@ export interface DbInitResult {
 }
 
 export interface DbWorkerErrorPayload {
-  code: "DB_WORKER_NOT_READY" | "DB_WORKER_UNKNOWN_REQUEST";
+  code: "DB_WORKER_NOT_READY" | "DB_WORKER_UNKNOWN_REQUEST" | "DB_WORKER_OPERATION_FAILED";
   message: string;
 }
 
@@ -56,6 +56,12 @@ export interface DbWorkerStateSnapshot {
 }
 
 export type DbWorkerRequest =
+  | { type: "restore_checkpoint"; payload: {
+      checkpoint: CheckpointSnapshotRecord;
+      chatMessages: ChatMessage[];
+      runtimeSnapshot: RuntimeSnapshotRecord;
+    } }
+  | { type: "commit_chat_summary"; payload: { message: ChatMessage; hiddenMessageIds: string[] } }
   | {
       type: "initialize";
     }
@@ -172,6 +178,7 @@ export type DbWorkerRequest =
     }
   | {
       type: "replace_full_save_data";
+      runtimeSnapshot?: RuntimeSnapshotRecord;
       payload: FullSaveExportV2["data"];
     }
   | {
@@ -192,6 +199,8 @@ export type DbWorkerRequest =
     };
 
 export type DbWorkerSuccessResponse =
+  | { type: "restore_checkpoint_result" }
+  | { type: "commit_chat_summary_result" }
   | {
       type: "initialize_result";
       payload: DbInitResult;

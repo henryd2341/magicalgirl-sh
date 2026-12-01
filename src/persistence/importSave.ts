@@ -1,3 +1,5 @@
+import { prepareCheckpointRuntime } from "@/persistence/checkpointRestore";
+import { validateFullSaveData } from "@/persistence/fullSaveValidation";
 import { syncRawWorldInfoEntries } from "@/content/rawWorldInfoLoader";
 import { syncPlayerGenderWorldInfoActivation } from "@/content/worldInfoActivation";
 import type { DbWorkerClient } from "@/persistence/dbClient";
@@ -6,8 +8,8 @@ import {
   type NormalizedFullSavePayload,
 } from "@/persistence/exportSave";
 import { decodeFullSaveV3Data } from "@/persistence/fullSaveMessageCodec";
-import { DbVariableRepository } from "@/persistence/repositories/variableRepository";
-import { DbWorldInfoRepository } from "@/persistence/repositories/worldInfoRepository";
+import { InMemoryVariableRepository } from "@/persistence/repositories/variableRepository";
+import { InMemoryWorldInfoRepository } from "@/persistence/repositories/worldInfoRepository";
 import type { SaveSlotRecord } from "@/persistence/saveSlotTypes";
 import type { CheckpointSnapshotRecord } from "@/types/recovery";
 
@@ -60,6 +62,14 @@ function assertArray(value: unknown, fieldName: string): asserts value is unknow
   }
 }
 
+function normalizeLegacyWorldInfo(payload: NormalizedFullSavePayload): void {
+  if (payload.version !== 1 || !Array.isArray(payload.data.worldInfo)) return;
+  // V1 predates isConstant; the original SQL writer stored an absent flag as 0.
+  payload.data.worldInfo = payload.data.worldInfo.map((entry) =>
+    isRecord(entry) && !Object.hasOwn(entry, "isConstant") ? { ...entry, isConstant: false } : entry,
+  );
+}
+
 export function parseFullSaveImport(jsonText: string): NormalizedFullSavePayload {
   let parsed: unknown;
 
@@ -102,6 +112,8 @@ export function parseFullSaveImport(jsonText: string): NormalizedFullSavePayload
   const payload = (version === 3
     ? { ...parsed, version: 2, data: decodeFullSaveV3Data(parsed.data) }
     : parsed) as unknown as NormalizedFullSavePayload;
+  normalizeLegacyWorldInfo(payload);
+  validateFullSaveData(payload.data);
   const createdCheckpoint = payload.data.checkpointSnapshots.find(
     (checkpoint) => isRecord(checkpoint) && checkpoint.id === payload.createdCheckpointId,
   );
@@ -153,6 +165,8 @@ export async function restoreFullSaveSlot(
     throw new Error(`[SAVE_SLOT_NOT_FOUND] No save slot found: ${input.slotId}.`);
   }
 
+  normalizeLegacyWorldInfo(slot.payload);
+  validateFullSaveData(slot.payload.data);
   const checkpoint = slot.payload.data.checkpointSnapshots.find(
     (candidate) => candidate.id === slot.createdCheckpointId,
   );
@@ -161,12 +175,19 @@ export async function restoreFullSaveSlot(
     throw invalidImport("Save slot is missing its created checkpoint.");
   }
 
-  await input.client.replaceFullSaveData(slot.payload.data);
-  await syncRawWorldInfoEntries(new DbWorldInfoRepository(input.client));
-  await syncPlayerGenderWorldInfoActivation({
-    variableRepository: new DbVariableRepository(input.client),
-    worldInfoRepository: new DbWorldInfoRepository(input.client),
-  });
+  const worldInfoRepository = new InMemoryWorldInfoRepository();
+  for (const entry of slot.payload.data.worldInfo) {
+    await worldInfoRepository.save({ ...entry, content: "content" in entry ? entry.content ?? "" : "" });
+  }
+  await syncRawWorldInfoEntries(worldInfoRepository);
+  const variableRepository = new InMemoryVariableRepository();
+  const variableValue = checkpoint.variableValue ?? slot.payload.data.variableValue;
+  if (variableValue) await variableRepository.saveCurrent(variableValue);
+  await syncPlayerGenderWorldInfoActivation({ variableRepository, worldInfoRepository });
+  const runtimeSnapshot = prepareCheckpointRuntime(checkpoint);
+  await input.client.replaceFullSaveData({
+    ...slot.payload.data, variableValue, worldInfo: await worldInfoRepository.list(),
+  }, runtimeSnapshot);
 
   return {
     ok: true,

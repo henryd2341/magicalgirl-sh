@@ -121,33 +121,21 @@ export class AiSdkProviderClient implements ProviderClient {
     const toolResults: ProviderStreamResult["toolResults"] = [];
 
     if (this.config.streamingEnabled === false) {
-      const result = (await generateText({
+      const result = await generateText({
         ...modelOptions,
         onStepFinish: (event) => {
           toolResults.push(...normalizeStepToolResults(event));
         },
-      })) as {
-        text?: string;
-        finishReason?: string;
-        toolCalls?: Array<{
-          toolName?: string;
-          toolCallId?: string;
-          input?: unknown;
-        }>;
-      };
+      });
 
       if (result.text && result.text.length > 0) {
         await callbacks.onTextChunk(result.text);
       }
 
-      const nonStreamMetadata = (
-        result as unknown as { providerMetadata?: Record<string, unknown> }
-      ).providerMetadata;
-
       return {
         finishReason: normalizeFinishReason(result.finishReason),
         toolResults,
-        providerMetadata: nonStreamMetadata,
+        providerMetadata: result.providerMetadata,
       };
     }
 
@@ -161,37 +149,24 @@ export class AiSdkProviderClient implements ProviderClient {
     let finishReason: string | undefined;
 
     for await (const part of result.fullStream) {
-      const streamPart = part as {
-        type: string;
-        text?: string;
-        toolName?: string;
-        toolCallId?: string;
-        input?: unknown;
-        finishReason?: string;
-      };
-
-      if (streamPart.type === "text-delta" && streamPart.text !== undefined) {
-        await callbacks.onTextChunk(streamPart.text);
-      }
-
-      if (streamPart.type === "text" && streamPart.text !== undefined) {
-        await callbacks.onTextChunk(streamPart.text);
+      if (part.type === "text-delta" && part.text !== undefined) {
+        await callbacks.onTextChunk(part.text);
       }
 
       if (
-        streamPart.type === "reasoning" &&
-        streamPart.text !== undefined &&
+        part.type === "reasoning-delta" &&
+        part.text !== undefined &&
         this.config.showReasoning !== false
       ) {
-        await callbacks.onReasoningChunk?.(streamPart.text);
+        await callbacks.onReasoningChunk?.(part.text);
       }
 
-      if (streamPart.type === "finish") {
-        finishReason = streamPart.finishReason;
+      if (part.type === "finish") {
+        finishReason = part.finishReason;
       }
 
-      if (streamPart.type === "error") {
-        const error = (streamPart as { error?: unknown }).error;
+      if (part.type === "error") {
+        const error = part.error;
         throw error instanceof Error ? error : new Error(String(error));
       }
     }
@@ -199,9 +174,7 @@ export class AiSdkProviderClient implements ProviderClient {
     return {
       finishReason: normalizeFinishReason(finishReason),
       toolResults,
-      providerMetadata: (
-        result as unknown as { providerMetadata?: Record<string, unknown> }
-      ).providerMetadata,
+      providerMetadata: await result.providerMetadata,
     };
   }
 }

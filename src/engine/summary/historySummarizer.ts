@@ -20,6 +20,7 @@ export interface HistorySummarizerProviderClientFactory {
 }
 
 export interface CreateContextSummaryMessageInput {
+  hiddenMessageIds: string[];
   id: string;
   content: string;
   createdAt: string;
@@ -167,9 +168,8 @@ export async function maybeSummarizeHistory(
       ...selectActiveContextSummaries(messages).map((m) => m.id),
     ];
 
-    await deps.chatRepository.bulkUpdateVisibility(idsToInvalidate, false);
-
     await deps.createSummaryMessage({
+      hiddenMessageIds: idsToInvalidate,
       id: idFactory(),
       content: summary,
       createdAt: now(),

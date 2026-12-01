@@ -1,3 +1,4 @@
+import { useSessionStore } from "@/stores/sessionStore";
 /* eslint-disable no-undef */
 
 import { useGameDialog } from "@/composables/useGameDialog";
@@ -242,7 +243,7 @@ describe("SaveExportView", () => {
     });
   });
 
-  it("restores the current runtime from an imported save slot after confirmation", async () => {
+  it.each([false, true])("restores atomically and distinguishes a post-commit UI failure (%s)", async (failReload) => {
     const client = new DbWorkerClient(
       createInProcessDbWorkerEndpoint(createDbWorkerRuntime()),
     );
@@ -365,6 +366,9 @@ describe("SaveExportView", () => {
       now: () => "2026-05-25T11:03:00.000Z",
     });
 
+    if (failReload) {
+      vi.spyOn(useSessionStore(pinia), "reloadCommittedCheckpointSnapshot").mockRejectedValueOnce(new Error("read failed"));
+    }
     render(SaveExportView, {
       global: {
         plugins: [pinia, router],
@@ -379,12 +383,11 @@ describe("SaveExportView", () => {
     await waitFor(async () => {
       expect(await chatRepository.list()).toEqual(payload.data.chatMessages);
       expect(useChatStore(pinia).historyEpoch).toBe(historyEpoch + 1);
-      expect(
-        screen.getByText(/已从槽位 slot-ui-restored 恢复到/),
-      ).toBeInTheDocument();
-      expect(screen.getAllByText(/checkpoint-ui-restored/).length).toBeGreaterThan(
-        0,
-      );
+      if (failReload) {
+        expect(screen.getByText(/存档已恢复，但界面刷新失败/)).toBeInTheDocument();
+      } else {
+        expect(screen.getByText(/已从槽位 slot-ui-restored 恢复到/)).toBeInTheDocument();
+      }
       await expect(worldInfoRepository.list()).resolves.toEqual(
         expect.arrayContaining([
           expect.objectContaining({

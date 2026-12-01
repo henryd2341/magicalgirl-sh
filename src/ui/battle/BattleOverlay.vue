@@ -39,7 +39,8 @@ const { confirm } = useGameDialog();
 const { pendingBattle, activeBattle: canonicalBattle } = storeToRefs(battleStore);
 const effectsLayer = ref<InstanceType<typeof BattleEffectsLayer> | null>(null);
 const presentation = useBattlePresentation(battleStore, () => effectsLayer.value);
-const { displayedBattle: activeBattle, busy, actionText, feedback } = presentation;
+const { displayedBattle: activeBattle, actionText, feedback } = presentation;
+const busy = computed(() => presentation.busy.value || battleStore.itemConsumptionPending);
 useProgressiveEnemyTurn({
   battle: canonicalBattle,
   battleGeneration: () => battleStore.battleGeneration,
@@ -657,9 +658,10 @@ function selectRosterTarget(id: string) {
         <h2 class="battle-overlay__title">
           {{ activeBattle?.phase === "RESULT" ? "战斗结束" : "战斗进行中" }}
         </h2>
+        <p v-if="battleStore.itemConsumptionError" role="alert">{{ battleStore.itemConsumptionError }}</p>
         <div v-if="busy" class="battle-presentation-cue">
-          <span class="battle-presentation-cue__text" role="status">{{ actionText }}<small>{{ feedback }}</small></span>
-          <button type="button" class="battle-overlay__phase-action" @click="presentation.skip">跳过演出</button>
+          <span class="battle-presentation-cue__text" role="status">{{ battleStore.itemConsumptionPending ? "正在保存道具…" : actionText }}<small>{{ feedback }}</small></span>
+          <button v-if="!battleStore.itemConsumptionPending" type="button" class="battle-overlay__phase-action" @click="presentation.skip">跳过演出</button>
         </div>
         <!-- <p class="battle-overlay__encounter">
           <span>{{ activeBattle?.encounterId }}</span>

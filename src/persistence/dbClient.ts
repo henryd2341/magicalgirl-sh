@@ -421,10 +421,12 @@ export class DbWorkerClient {
 
   public async replaceFullSaveData(
     data: FullSaveExportV2["data"],
+    runtimeSnapshot?: RuntimeSnapshotRecord,
   ): Promise<void> {
     const response = await this.dispatch({
       type: "replace_full_save_data",
       payload: data,
+      runtimeSnapshot,
     });
 
     if (response.type !== "replace_full_save_data_result") {
@@ -488,6 +490,14 @@ export class DbWorkerClient {
     }
   }
 
+  public async restoreCheckpoint(payload: Extract<DbWorkerRequest, { type: "restore_checkpoint" }>["payload"]): Promise<void> {
+    await this.dispatch({ type: "restore_checkpoint", payload });
+  }
+
+  public async commitChatSummary(message: ChatMessage, hiddenMessageIds: string[]): Promise<void> {
+    await this.dispatch({ type: "commit_chat_summary", payload: { message, hiddenMessageIds } });
+  }
+
   private async dispatch(request: DbWorkerRequest): Promise<DbWorkerResponse> {
     const response = await this.endpoint.post(request);
 
@@ -502,11 +512,11 @@ export class DbWorkerClient {
 export interface BrowserDbWorkerLike {
   postMessage(message: unknown): void;
   addEventListener(
-    type: "message",
+    type: "message" | "error" | "messageerror",
     listener: (event: { data: unknown }) => void,
   ): void;
   removeEventListener(
-    type: "message",
+    type: "message" | "error" | "messageerror",
     listener: (event: { data: unknown }) => void,
   ): void;
 }
@@ -541,30 +551,46 @@ export function createBrowserDbWorkerEndpoint(
   worker: BrowserDbWorkerLike,
 ): DbWorkerEndpoint {
   let nextId = 0;
+  let workerFailure: Error | null = null;
+  const pending = new Map<string, {
+    resolve: (response: DbWorkerResponse) => void;
+    reject: (error: unknown) => void;
+  }>();
+  const onMessage = (event: { data: unknown }) => {
+    if (!isDbWorkerEnvelopeResponse(event.data)) return;
+    const request = pending.get(event.data.id);
+    if (!request) return;
+    pending.delete(event.data.id);
+    request.resolve(event.data.response);
+  };
+  const onError = () => {
+    workerFailure = new Error("数据库 Worker 连接失败，当前无法保存或导出。请刷新页面重试；尚未保存的进度可能丢失，请勿清除浏览器网站数据。");
+    for (const request of pending.values()) request.reject(workerFailure);
+    pending.clear();
+    worker.removeEventListener("message", onMessage);
+    worker.removeEventListener("error", onError);
+    worker.removeEventListener("messageerror", onError);
+  };
+  worker.addEventListener("message", onMessage);
+  worker.addEventListener("error", onError);
+  worker.addEventListener("messageerror", onError);
 
   return {
     post(request) {
+      if (workerFailure) return Promise.reject(workerFailure);
       const id = `db-worker-request-${nextId.toString(36)}`;
       nextId += 1;
-
-      return new Promise((resolve) => {
-        const onMessage = (event: { data: unknown }) => {
-          if (
-            !isDbWorkerEnvelopeResponse(event.data) ||
-            event.data.id !== id
-          ) {
-            return;
-          }
-
-          worker.removeEventListener("message", onMessage);
-          resolve(event.data.response);
-        };
-
-        worker.addEventListener("message", onMessage);
-        worker.postMessage({
-          id,
-          request: createCloneableWorkerRequest(request),
-        } satisfies DbWorkerEnvelopeRequest);
+      return new Promise((resolve, reject) => {
+        pending.set(id, { resolve, reject });
+        try {
+          worker.postMessage({
+            id,
+            request: createCloneableWorkerRequest(request),
+          } satisfies DbWorkerEnvelopeRequest);
+        } catch (error) {
+          pending.delete(id);
+          reject(error);
+        }
       });
     },
   };

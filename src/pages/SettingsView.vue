@@ -19,12 +19,10 @@ import { useSkillStore } from "@/stores/skillStore";
 import SkillSettingsPanel from "@/ui/settings/SkillSettingsPanel.vue";
 import type { VariableValueRecord } from "@/types/variables";
 import { computed, onMounted, reactive, ref } from "vue";
-import { useRouter } from "vue-router";
 
 defineProps<{ embedded?: boolean }>();
 const emit = defineEmits<{ close: [] }>();
 
-const router = useRouter();
 const repository = getPromptPresetRepository();
 const skillStore = useSkillStore();
 const statusMessage = ref("");

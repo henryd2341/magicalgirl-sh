@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineComponent, h, nextTick } from 'vue';
-import { render, screen } from '@testing-library/vue';
+import { render, screen, fireEvent } from '@testing-library/vue';
 import { createPinia, setActivePinia } from 'pinia';
+import GameConversationPanel from '@/ui/game/GameConversationPanel.vue';
+import GameInputDock from '@/ui/game/GameInputDock.vue';
 import ConversationLoading from '@/ui/chat/ConversationLoading.vue';
 import ChatMessageList from '@/ui/chat/ChatMessageList.vue';
 import * as markdown from '@/composables/useMarkdown';
@@ -9,6 +11,10 @@ import { useChatStore } from '@/stores/chatStore';
 import { useSessionStore } from '@/stores/sessionStore';
 import { DbWorkerClient, createInProcessDbWorkerEndpoint } from '@/persistence/dbClient';
 import { configureChatPersistenceClient, resetChatPersistenceClient } from '@/persistence/chatRuntime';
+import { DbVariableRepository } from '@/persistence/repositories/variableRepository';
+import { DbCheckpointRepository } from '@/persistence/repositories/checkpointRepository';
+import * as checkpointRestore from '@/persistence/checkpointRestore';
+import { VariableEngine } from '@/engine/variableEngine';
 import { DbRuntimeSnapshotRepository } from '@/persistence/repositories/runtimeSnapshotRepository';
 import { createDbWorkerRuntime } from '@/workers/db.worker';
 
@@ -50,6 +56,13 @@ afterEach(() => {
 });
 
 describe('actual request elapsed time', () => {
+  it('disables story input during error recovery', () => {
+    const session = useSessionStore();
+    session.snapshot.sessionState = 'ERROR_RECOVERY';
+    render(GameInputDock);
+    expect(screen.getByRole('textbox')).toBeDisabled();
+  });
+
   it('ticks independently of historical Markdown, survives remount and cleans up', async () => {
     const chat = useChatStore();
     await chat.createUserMessage({ id: 'history', content: '**历史**', createdAt: 'now' });
@@ -101,6 +114,96 @@ describe('actual request elapsed time', () => {
       expect(session.storyTurnStartedAt).toBeNull();
     },
   );
+
+  it.each(['assistant', 'user'])('retries an old %s from its own variables and history, then persists completion', async role => {
+    const client = new DbWorkerClient(createInProcessDbWorkerEndpoint(createDbWorkerRuntime()));
+    await client.initialize();
+    configureChatPersistenceClient(client);
+    const variables = new DbVariableRepository(client);
+    const initial = new VariableEngine().createInitialState();
+    initial.root.player.money = 11;
+    await variables.saveCurrent(initial);
+    const chat = useChatStore();
+    const session = useSessionStore();
+    await chat.configurePersistence({ client });
+    await session.configurePersistence({ client });
+    await session.runStoryTurn('first');
+    const target = chat.messages.find(message => message.role === role)!;
+    const checkpoints = new DbCheckpointRepository(client);
+    const anchor = (await checkpoints.list())[0];
+    await checkpoints.save({ ...anchor, id: 'bad-state', createdAt: 'z1', sessionSnapshot: { ...anchor.sessionSnapshot, sessionState: 'ERROR_RECOVERY' } });
+    await checkpoints.save({ ...anchor, id: 'non-request', createdAt: 'z2', reason: 'combat_refresh_idle_checkpoint' });
+    if (role === 'assistant') {
+      const wrong = structuredClone(anchor);
+      wrong.variableValue!.root.player.money = 88;
+      await checkpoints.save({ ...wrong, id: 'other-request', createdAt: 'z3', metadata: { requestId: 'other' } });
+    }
+
+    const changed = (await variables.getCurrent())!;
+    changed.root.player.money = 99;
+    await variables.saveCurrent(changed);
+    await vi.advanceTimersByTimeAsync(10);
+    await session.runStoryTurn('second');
+    const version = session.variableVersion;
+    await vi.advanceTimersByTimeAsync(10);
+    await session.retryFromMessage(target.id);
+    expect(chat.messages.map(message => message.role)).toEqual(['user', 'assistant']);
+    expect(chat.messages[0].content).toBe('first');
+    expect(chat.messages[1].finalized).toBe(true);
+    expect((await variables.getCurrent())!.root.player.money).toBe(11);
+    expect(session.variableVersion).toBeGreaterThan(version);
+    expect((await new DbRuntimeSnapshotRepository(client).getCurrent())!.sessionSnapshot.sessionState).toBe('IDLE');
+    expect(session.snapshot.sessionState).toBe('IDLE');
+  });
+
+  it.each(['config', 'restore'])('keeps history intact when retry %s preparation fails', async failure => {
+    const client = new DbWorkerClient(createInProcessDbWorkerEndpoint(createDbWorkerRuntime()));
+    await client.initialize();
+    configureChatPersistenceClient(client);
+    const chat = useChatStore();
+    const session = useSessionStore();
+    await chat.configurePersistence({ client });
+    await session.configurePersistence({ client });
+    await session.runStoryTurn('first');
+    const target = chat.messages.find(message => message.role === 'assistant')!;
+    const before = await chat.getActiveChatRuntime().repository.list();
+    if (failure === 'config') pending.error = 'config';
+    else vi.spyOn(checkpointRestore, 'commitCheckpointRestore').mockRejectedValueOnce(new Error('restore failed'));
+    const snapshot = { ...session.snapshot };
+    const variableVersion = session.variableVersion;
+    await expect(session.retryFromMessage(target.id)).rejects.toThrow();
+    expect(await chat.getActiveChatRuntime().repository.list()).toEqual(before);
+    expect(session.snapshot).toEqual(snapshot);
+    expect(session.variableVersion).toBe(variableVersion);
+  });
+
+  it('shows retry errors in the conversation instead of rejecting the Vue event', async () => {
+    const session = useSessionStore();
+    vi.spyOn(session, 'retryFromMessage').mockRejectedValue(new Error('[CHECKPOINT_NOT_FOUND] missing'));
+    render(GameConversationPanel, { global: { stubs: {
+      ChatMessageList: { template: '<button @click="$emit(\'retry\', \'missing\')">retry</button>' },
+    } } });
+    await fireEvent.click(screen.getByText('retry'));
+    expect(screen.getByRole('alert')).toHaveTextContent('这一轮没有可恢复的检查点，聊天记录未删除');
+    vi.mocked(session.retryFromMessage).mockRejectedValueOnce(new Error('disk failed'));
+    await fireEvent.click(screen.getByText('retry'));
+    expect(screen.getByRole('alert')).toHaveTextContent('重试失败，请检查存储或 API 设置');
+  });
+
+  it('does not destroy history when the target turn has no checkpoint', async () => {
+    const client = new DbWorkerClient(createInProcessDbWorkerEndpoint(createDbWorkerRuntime()));
+    await client.initialize();
+    configureChatPersistenceClient(client);
+    const chat = useChatStore();
+    const session = useSessionStore();
+    await chat.configurePersistence({ client });
+    await session.configurePersistence({ client });
+    await chat.createUserMessage({ id: 'orphan', content: 'preserve', createdAt: 'now' });
+    const before = await chat.getActiveChatRuntime().repository.list();
+    await expect(session.retryFromMessage('orphan')).rejects.toThrow('CHECKPOINT_NOT_FOUND');
+    expect(await chat.getActiveChatRuntime().repository.list()).toEqual(before);
+    expect(await new DbCheckpointRepository(client).list()).toEqual([]);
+  });
 
   it.each(['assistant', 'user', 'post-combat'])('keeps one request timestamp through %s continuation', async route => {
     const client = new DbWorkerClient(createInProcessDbWorkerEndpoint(createDbWorkerRuntime()));

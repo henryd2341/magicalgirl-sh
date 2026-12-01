@@ -92,7 +92,7 @@ export function equipAccessory(
     const prevAccessoryCount = currentVarState.root.inventory.items[currentlyEquipped] ?? 0;
     patches.push({
       path: `inventory.items.${currentlyEquipped}`,
-      value: prevAccessoryCount + 1,
+      value: prevAccessoryCount + (currentlyEquipped === itemId ? 0 : 1),
     });
   }
 

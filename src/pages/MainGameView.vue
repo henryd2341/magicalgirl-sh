@@ -135,38 +135,6 @@ function openShopOverlay() {
   showShopOverlay.value = true;
 }
 
-// ── Theme & PixiJS settings (read from localStorage, kept reactive for template) ──
-const activeTheme = ref(window.localStorage.getItem("mg-theme") || "e-girl");
-const pixiEnabled = ref(
-  window.localStorage.getItem("mg-pixi-enabled") !== "false",
-);
-const pixiBlurEnabled = ref(
-  window.localStorage.getItem("mg-pixi-blur") !== "false",
-);
-
-function setTheme(id: string) {
-  activeTheme.value = id;
-  window.localStorage.setItem("mg-theme", id);
-  document.documentElement.dataset.theme = id;
-}
-
-function setPixiEnabled(val: boolean) {
-  pixiEnabled.value = val;
-  window.localStorage.setItem("mg-pixi-enabled", String(val));
-  if (!val) pixiBlurEnabled.value = false;
-  window.dispatchEvent(
-    new window.CustomEvent("mg-pixi-toggle", { detail: val }),
-  );
-}
-
-function setPixiBlur(val: boolean) {
-  pixiBlurEnabled.value = val;
-  window.localStorage.setItem("mg-pixi-blur", String(val));
-  window.dispatchEvent(
-    new window.CustomEvent("mg-pixi-blur-toggle", { detail: val }),
-  );
-}
-
 // ── Save reminder banner ──
 const showSaveReminder = ref(false);
 
@@ -538,7 +506,7 @@ onUnmounted(() => {
       @click.self="showSettings = false"
     >
       <div class="mg-modal-card mg-modal-card--wide">
-        <button class="mg-modal__close" @click="showSettings = false">
+        <button class="mg-modal__close" aria-label="关闭" @click="showSettings = false">
           <i class="fas fa-times"></i>
         </button>
         <h2 class="mg-modal__title">提示词设置</h2>
@@ -554,7 +522,7 @@ onUnmounted(() => {
       @click.self="showApiSettings = false"
     >
       <div class="mg-modal-card mg-modal-card--wide">
-        <button class="mg-modal__close" @click="showApiSettings = false">
+        <button class="mg-modal__close" aria-label="关闭" @click="showApiSettings = false">
           <i class="fas fa-times"></i>
         </button>
         <h2 class="mg-modal__title">API 设置</h2>
@@ -570,7 +538,7 @@ onUnmounted(() => {
       @click.self="showSaveManage = false"
     >
       <div class="mg-modal-card mg-modal-card--wide">
-        <button class="mg-modal__close" @click="showSaveManage = false">
+        <button class="mg-modal__close" aria-label="关闭" @click="showSaveManage = false">
           <i class="fas fa-times"></i>
         </button>
         <h2 class="mg-modal__title">存档管理</h2>
@@ -587,69 +555,12 @@ onUnmounted(() => {
       @click.self="showSystemSettings = false"
     >
       <div class="mg-modal-card">
-        <button class="mg-modal__close" @click="showSystemSettings = false">
+        <button class="mg-modal__close" aria-label="关闭" @click="showSystemSettings = false">
           <i class="fas fa-times"></i>
         </button>
         <h2 class="mg-modal__title">系统设置</h2>
         <div class="mg-modal__body">
-          <div class="mg-system-settings">
-            <div class="mg-sys-section">
-              <h3>主题切换</h3>
-              <div class="mg-theme-options">
-                <button
-                  v-for="theme in [
-                    { id: 'e-girl', label: 'E-girl / E-boy', icon: 'fa-heart' },
-                    { id: 'kidcore', label: 'Kidcore', icon: 'fa-star' },
-                    {
-                      id: 'pastel-brutalism',
-                      label: 'Pastel Brutalism',
-                      icon: 'fa-square',
-                    },
-                  ]"
-                  :key="theme.id"
-                  class="mg-theme-btn"
-                  :class="{ 'mg-theme-btn--active': activeTheme === theme.id }"
-                  @click="setTheme(theme.id)"
-                >
-                  <i :class="`fas ${theme.icon}`"></i>
-                  {{ theme.label }}
-                </button>
-              </div>
-            </div>
-            <div class="mg-sys-section">
-              <h3><i class="fas fa-bolt"></i> 性能设置</h3>
-              <p class="mg-sys-section__hint">
-                PixiJS WebGL 背景特效对首次加载影响较大，可在低性能设备上关闭。
-              </p>
-              <label class="mg-toggle">
-                <input
-                  type="checkbox"
-                  :checked="pixiEnabled"
-                  @change="
-                    setPixiEnabled(($event.target as HTMLInputElement).checked)
-                  "
-                />
-                <span class="mg-toggle__slider"></span>
-                <span class="mg-toggle__label">PixiJS 背景特效</span>
-              </label>
-              <label
-                class="mg-toggle"
-                :class="{ 'mg-toggle--disabled': !pixiEnabled }"
-              >
-                <input
-                  type="checkbox"
-                  :checked="pixiBlurEnabled"
-                  :disabled="!pixiEnabled"
-                  @change="
-                    setPixiBlur(($event.target as HTMLInputElement).checked)
-                  "
-                />
-                <span class="mg-toggle__slider"></span>
-                <span class="mg-toggle__label">背景模糊动效</span>
-              </label>
-            </div>
-            <SystemSettingsPanel />
-          </div>
+          <SystemSettingsPanel />
         </div>
       </div>
     </div>
@@ -664,7 +575,7 @@ onUnmounted(() => {
 .mg-game {
   display: flex;
   flex-direction: column;
-  height: 100vh;
+  height: 100%;
   overflow: hidden;
   background: transparent;
 }

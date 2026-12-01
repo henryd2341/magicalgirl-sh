@@ -52,7 +52,7 @@ const typeIcon = computed(() => typeIcons[props.item.type] ?? "fas fa-question")
         <i class="fas fa-coins"></i>
         {{ item.price }}
       </span>
-      <span v-if="sellPrice !== undefined" class="item-detail-panel__sell-price" data-content={{ sellPrice }}>
+      <span v-if="sellPrice !== undefined" class="item-detail-panel__sell-price" :data-content="sellPrice">
         <i class="fas fa-arrow-down"></i>
         {{ sellPrice }}
       </span>

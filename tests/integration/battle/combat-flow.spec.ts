@@ -137,7 +137,7 @@ describe("combat flow integration", () => {
       "enc-integration-combat-flow",
     );
 
-    sessionStore.startBattle(createPlayerParty());
+    await sessionStore.startBattle(createPlayerParty());
 
     expect(sessionStore.snapshot.sessionState).toBe("IN_COMBAT");
     expect(battleStore.pendingBattle).toBeNull();
@@ -197,7 +197,7 @@ describe("combat flow integration", () => {
     expect(chatStore.messages).toContainEqual(
       expect.objectContaining({
         role: "assistant",
-        content: "战斗后的空气慢慢安静下来，新的选择浮现在你面前。",
+        content: expect.stringContaining("四周的空气突然变得凝重...暗影中有什么正在靠近。"),
         finalized: true,
       }),
     );

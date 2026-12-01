@@ -11,7 +11,7 @@ import { DbChatHistoryRepository } from "@/persistence/repositories/chatHistoryR
 import { DbVariableRepository } from "@/persistence/repositories/variableRepository";
 import { createDbWorkerRuntime } from "@/workers/db.worker";
 import { router } from "@/router";
-import { fireEvent, render, screen, waitFor } from "@testing-library/vue";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/vue";
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -44,7 +44,7 @@ describe("application navigation flow", () => {
     await renderApplicationAt("/");
 
     await fireEvent.click(
-      screen.getByRole("button", { name: /按下 enter 或点击任意位置开始/i }),
+      screen.getByRole("button", { name: "点击开始" }),
     );
 
     await waitFor(() => {
@@ -55,7 +55,7 @@ describe("application navigation flow", () => {
     ).toBeInTheDocument();
   });
 
-  it("routes each title menu action to its dedicated destination", async () => {
+  it("opens title settings in place and routes new games to character creation", async () => {
     await renderApplicationAt("/title");
 
     await fireEvent.click(screen.getByRole("button", { name: "开始新游戏" }));
@@ -68,50 +68,13 @@ describe("application navigation flow", () => {
       expect(router.currentRoute.value.name).toBe("title");
     });
 
-    await fireEvent.click(screen.getByRole("button", { name: "继续游戏" }));
-    await waitFor(() => {
-      expect(router.currentRoute.value.name).toBe("game");
-    });
-
-    await fireEvent.click(screen.getByRole("button", { name: "设置" }));
-    await waitFor(() => {
-      expect(router.currentRoute.value.name).toBe("settings");
-    });
-
-    await fireEvent.click(screen.getByRole("button", { name: "返回主游戏" }));
-    await waitFor(() => {
-      expect(router.currentRoute.value.name).toBe("game");
-    });
-
-    await fireEvent.click(screen.getByRole("button", { name: "API 设置" }));
-    await waitFor(() => {
-      expect(router.currentRoute.value.name).toBe("api-settings");
-    });
-
-    await fireEvent.click(screen.getByRole("button", { name: "返回主游戏" }));
-    await waitFor(() => {
-      expect(router.currentRoute.value.name).toBe("game");
-    });
-
-    await fireEvent.click(screen.getByRole("button", { name: "存档管理" }));
-    await waitFor(() => {
-      expect(router.currentRoute.value.name).toBe("save-manage");
-    });
-
-    await fireEvent.click(screen.getByRole("button", { name: "返回主游戏" }));
-    await waitFor(() => {
-      expect(router.currentRoute.value.name).toBe("game");
-    });
-
-    await fireEvent.click(screen.getByRole("button", { name: "返回标题页" }));
-    await waitFor(() => {
+    for (const name of ["载入存档", "提示词设置", "API 设置", "系统设置"]) {
+      await fireEvent.click(screen.getByRole("button", { name }));
+      const heading = screen.getByRole("heading", { name, level: 2 });
       expect(router.currentRoute.value.name).toBe("title");
-    });
-
-    await fireEvent.click(screen.getByRole("button", { name: "返回开始页" }));
-    await waitFor(() => {
-      expect(router.currentRoute.value.name).toBe("start");
-    });
+      await fireEvent.click(within(heading.parentElement!).getByRole("button", { name: "关闭" }));
+      expect(heading).not.toBeInTheDocument();
+    }
   });
 
   it("lets the player confirm a new game into the main game page or cancel back to title", async () => {
@@ -127,9 +90,10 @@ describe("application navigation flow", () => {
       expect(router.currentRoute.value.name).toBe("new-game");
     });
 
-    await fireEvent.click(
-      screen.getByRole("button", { name: "确认并进入主游戏" }),
-    );
+    await fireEvent.update(screen.getByLabelText("角色姓名"), "真央");
+    await fireEvent.click(screen.getByRole("button", { name: "下一步" }));
+    await fireEvent.click(screen.getByRole("button", { name: "下一步" }));
+    await fireEvent.click(screen.getByRole("button", { name: "确认并开始游戏" }));
     await waitFor(() => {
       expect(router.currentRoute.value.name).toBe("game");
     });
@@ -161,9 +125,9 @@ describe("application navigation flow", () => {
       "弓川悠真",
     );
     await fireEvent.click(screen.getByLabelText("男"));
-    await fireEvent.click(
-      screen.getByRole("button", { name: "确认并进入主游戏" }),
-    );
+    await fireEvent.click(screen.getByRole("button", { name: "下一步" }));
+    await fireEvent.click(screen.getByRole("button", { name: "下一步" }));
+    await fireEvent.click(screen.getByRole("button", { name: "确认并开始游戏" }));
 
     await waitFor(() => {
       expect(router.currentRoute.value.name).toBe("game");
@@ -195,29 +159,12 @@ describe("application navigation flow", () => {
   it("opens settings and save export from the main game top bar", async () => {
     await renderApplicationAt("/game");
 
-    await fireEvent.click(screen.getByRole("button", { name: "设置" }));
-    await waitFor(() => {
-      expect(router.currentRoute.value.name).toBe("settings");
-    });
-
-    await fireEvent.click(screen.getByRole("button", { name: "返回主游戏" }));
-    await waitFor(() => {
+    for (const [control, name] of [["提示词", "提示词设置"], ["API", "API 设置"], ["存档", "存档管理"], ["系统", "系统设置"]]) {
+      await fireEvent.click(screen.getByRole("button", { name: control }));
+      const heading = screen.getByRole("heading", { name, level: 2 });
       expect(router.currentRoute.value.name).toBe("game");
-    });
-
-    await fireEvent.click(screen.getByRole("button", { name: "API 设置" }));
-    await waitFor(() => {
-      expect(router.currentRoute.value.name).toBe("api-settings");
-    });
-
-    await fireEvent.click(screen.getByRole("button", { name: "返回主游戏" }));
-    await waitFor(() => {
-      expect(router.currentRoute.value.name).toBe("game");
-    });
-
-    await fireEvent.click(screen.getByRole("button", { name: "存档管理" }));
-    await waitFor(() => {
-      expect(router.currentRoute.value.name).toBe("save-manage");
-    });
+      await fireEvent.click(within(heading.parentElement!).getByRole("button", { name: "关闭" }));
+      expect(heading).not.toBeInTheDocument();
+    }
   });
 });

@@ -6,7 +6,7 @@ import type {
 import type { ChatMessage } from "@/types/chat";
 import { deepClone } from "@/utils/deepClone";
 
-const messageSchema = z
+export const messageSchema = z
   .object({
     id: z.string(),
     role: z.enum(["user", "assistant", "system"]),

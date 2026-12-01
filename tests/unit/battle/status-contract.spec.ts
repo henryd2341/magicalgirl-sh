@@ -636,3 +636,66 @@ describe("charged affinity/shield piercing and numeric guaranteed attacks", () =
     expect(get(attack(side, "42", { statusEffects: [status("fire_null")] }), targetId).hp.current).toBe(1000);
   });
 });
+
+
+describe("native prevention and evasion accessory gameplay regressions", () => {
+  it.each(["miss", "block"] as const)("only the actual ring wearer clears four enemy icons on %s", (result) => {
+    vi.mocked(Math.random).mockReturnValue(result === "miss" ? 0.9999 : 0.5);
+    for (const ringTarget of ["none", "p", "ally"]) {
+      const p = participant("p", "player", {
+        hp: { current: 500, max: 1000 }, agility: result === "miss" ? 10000 : 10,
+        affinities: { weak: 0, resist: 0, nullify: result === "block" ? BATTLE_ELEMENTS.Physical : 0, reflect: 0, absorb: 0 },
+        accessoryEffects: ringTarget === "p" ? content.getItem("55").accessoryEffects : [],
+      });
+      const ally = participant("ally", "player", {
+        accessoryEffects: ringTarget === "ally" ? content.getItem("55").accessoryEffects : [],
+      });
+      const snapshot = battle([p, ally]);
+      const next = resolveNextEnemyAction({
+        ...snapshot, phase: "ENEMY_TURN", currentActorId: "e",
+        pressTurn: { ownerSide: "enemy", icons: [1, 2, 3, 4].map((id) => ({ id: String(id), state: "solid" })) },
+        pressTurnAllocation: { participantIds: ["e"], initialIconCount: 4 },
+      });
+      expect(next.phase, ringTarget).toBe(ringTarget === "p" ? "PLAYER_COMMAND" : "ENEMY_TURN");
+      if (ringTarget !== "p") expect(next.pressTurn.icons).toHaveLength(2);
+      expect(get(next, "p").hp.current).toBe(500);
+    }
+  });
+
+  it.each(["reflect", "absorb"] as const)("settles native %s HP for attacks and fixed items", (kind) => {
+    for (const action of ["attack", "basic-item"]) {
+      const target = participant("e", "enemy", {
+        hp: { current: 500, max: 1000 }, statusEffects: [status("guard")],
+        affinities: { weak: 0, resist: 0, nullify: 0, reflect: 0, absorb: 0, [kind]: BATTLE_ELEMENTS.Physical | BATTLE_ELEMENTS.Fire },
+      });
+      const actor = participant("p", "player", { statusEffects: [status("physical_reflect"), status("fire_reflect")] });
+      const snapshot = { ...battle([actor], [target]), selectedActionId: action, selectedContentId: action === "basic-item" ? "27" : null };
+      const ordinary = resolveSelectedBattleAction({ ...snapshot, participants: [actor, { ...target, affinities: undefined }] });
+      const damage = 500 - get(ordinary, "e").hp.current;
+      expect(damage).toBeGreaterThan(0);
+      const next = resolveSelectedBattleAction(snapshot);
+      expect(get(next, "p").hp.current).toBe(kind === "reflect" ? 1000 - damage : 1000);
+      expect(get(next, "e").hp.current).toBe(kind === "absorb" ? 500 + damage : 500);
+      expect(get(next, "p").statusEffects).toHaveLength(2);
+      if (kind === "absorb") {
+        target.hp.current = 999;
+        expect(get(resolveSelectedBattleAction(snapshot), "e").hp.current).toBe(1000);
+      }
+    }
+  });
+
+  it.each(["reflect", "absorb"] as const)("preserves all native %s hit segments", (kind) => {
+    const actor = participant("p", "player", { statusEffects: [status("charge")] });
+    const target = participant("e", "enemy");
+    const input = { actorId: actor.id, actor, targetId: target.id, target,
+      skillPower: 30, skillElement: BATTLE_ELEMENTS.Physical, skillAccuracy: 200,
+      statDriver: "attack" as const, hitCount: 3 };
+    const ordinary = buildAttackOutcomes(input);
+    const outcomes = buildAttackOutcomes({ ...input, target: { ...target,
+      affinities: { weak: 0, resist: 0, nullify: 0, reflect: 0, absorb: 0, [kind]: BATTLE_ELEMENTS.Physical } } });
+    const total = outcomes.reduce((sum, outcome) => sum + (outcome.hpDelta ?? 0), 0);
+    const damage = -ordinary.reduce((sum, outcome) => sum + (outcome.hpDelta ?? 0), 0);
+    expect(total).toBe(kind === "reflect" ? -damage : damage);
+    expect(outcomes.filter((outcome) => outcome.hpDelta != null)).toHaveLength(3);
+  });
+});
