@@ -63,6 +63,62 @@ describe("MainGameView chat persistence wiring", () => {
 
   afterEach(() => {
     resetChatPersistenceClient();
+    vi.restoreAllMocks();
+  });
+
+  it("keeps gameplay inert until the final history refresh finishes", async () => {
+    const client = new DbWorkerClient(createInProcessDbWorkerEndpoint(createDbWorkerRuntime()));
+    configureChatPersistenceClient(client);
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const chat = useChatStore();
+    const session = useSessionStore();
+    vi.spyOn(chat, "configurePersistence").mockResolvedValue();
+    vi.spyOn(session, "configurePersistence").mockResolvedValue();
+    vi.spyOn(session, "recoverFromInterruptedCombat").mockResolvedValue({ recovered: false, mode: "noop" });
+    let finish!: () => void;
+    vi.spyOn(chat, "refreshMessages").mockImplementation(() => new Promise<void>(resolve => { finish = resolve; }));
+    render(MainGameView, { global: { plugins: [pinia, router] } });
+    await waitFor(() => expect(chat.refreshMessages).toHaveBeenCalledOnce());
+    expect(screen.getByRole("main")).toHaveAttribute("inert");
+    expect(screen.getByRole("status")).toHaveTextContent("正在恢复游戏状态和对话记录");
+    finish();
+    await waitFor(() => expect(screen.getByRole("main")).not.toHaveAttribute("inert"));
+    expect(screen.queryByText("正在载入存档")).not.toBeInTheDocument();
+  });
+
+  it("keeps failed initialization blocked and retries the complete read", async () => {
+    const client = new DbWorkerClient(createInProcessDbWorkerEndpoint(createDbWorkerRuntime()));
+    configureChatPersistenceClient(client);
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const chat = useChatStore();
+    const session = useSessionStore();
+    vi.spyOn(chat, "configurePersistence").mockRejectedValueOnce(new Error("read failed")).mockResolvedValue();
+    vi.spyOn(session, "configurePersistence").mockResolvedValue();
+    vi.spyOn(session, "recoverFromInterruptedCombat").mockResolvedValue({ recovered: false, mode: "noop" });
+    vi.spyOn(chat, "refreshMessages").mockResolvedValue();
+    render(MainGameView, { global: { plugins: [pinia, router] } });
+    await screen.findByText("读取未完成");
+    expect(screen.getByRole("link", { name: "返回标题" })).toHaveAttribute("href", "/title");
+    expect(screen.getByRole("main")).toHaveAttribute("inert");
+    await fireEvent.click(screen.getByRole("button", { name: "重新读取" }));
+    await waitFor(() => expect(screen.getByRole("main")).not.toHaveAttribute("inert"));
+    expect(chat.configurePersistence).toHaveBeenCalledTimes(2);
+    expect(session.recoverFromInterruptedCombat).toHaveBeenCalledOnce();
+    expect(chat.refreshMessages).toHaveBeenCalledOnce();
+  });
+
+  it("does not block the in-memory game while refreshing history", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    let finish!: () => void;
+    vi.spyOn(useChatStore(), "refreshMessages").mockImplementation(() => new Promise<void>(resolve => { finish = resolve; }));
+    render(MainGameView, { global: { plugins: [pinia, router] } });
+    expect(screen.getByRole("main")).not.toHaveAttribute("inert");
+    expect(screen.queryByText("正在载入存档")).not.toBeInTheDocument();
+    finish();
+    await waitFor(() => expect(screen.getByRole("region", { name: "消息列表" })).toHaveAttribute("aria-busy", "false"));
   });
 
   it("loads persisted chat messages from the db-backed store on mount", async () => {

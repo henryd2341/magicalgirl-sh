@@ -3,7 +3,7 @@ import { ref } from "vue";
 import { useRouter } from "vue-router";
 import { useThemeDeco } from "@/composables/useThemeDeco";
 import ApiSettingsView from "./ApiSettingsView.vue";
-import SaveExportView from "./SaveExportView.vue";
+import SaveManagerDialog from "@/ui/dialogs/SaveManagerDialog.vue";
 import SettingsView from "./SettingsView.vue";
 import SystemSettingsPanel from "@/ui/settings/SystemSettingsPanel.vue";
 
@@ -38,7 +38,7 @@ function navigateTo(routeName: string) {
 </script>
 
 <template>
-  <main id="splash-screen" class="mg-splash" role="main">
+  <main id="splash-screen" class="mg-splash" role="main" :inert="showSaveManage || undefined">
     <!-- ── Fullscreen Toggle (top-right corner) ── -->
     <button
       class="mg-splash__fullscreen-btn"
@@ -127,23 +127,6 @@ function navigateTo(routeName: string) {
       </div>
     </div>
 
-    <!-- Save Management Modal -->
-    <div
-      v-if="showSaveManage"
-      class="mg-modal-overlay"
-      @click.self="showSaveManage = false"
-    >
-      <div class="mg-modal-card mg-modal-card--wide">
-        <button class="mg-modal__close" aria-label="关闭" @click="showSaveManage = false">
-          <i class="fas fa-times"></i>
-        </button>
-        <h2 class="mg-modal__title">载入存档</h2>
-        <div class="mg-modal__body mg-scroll">
-          <SaveExportView :embedded="true" @close="showSaveManage = false" />
-        </div>
-      </div>
-    </div>
-
     <!-- System Settings Modal -->
     <div
       v-if="showSystemSettings"
@@ -161,6 +144,7 @@ function navigateTo(routeName: string) {
       </div>
     </div>
   </main>
+  <SaveManagerDialog v-if="showSaveManage" title="载入存档" @close="showSaveManage = false" />
 </template>
 
 <style lang="scss" scoped>

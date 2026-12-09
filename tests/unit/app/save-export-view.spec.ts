@@ -1,9 +1,10 @@
 import { useSessionStore } from "@/stores/sessionStore";
-/* eslint-disable no-undef */
 
+import * as gameDialog from "@/composables/useGameDialog";
 import { useGameDialog } from "@/composables/useGameDialog";
 import { useChatStore } from "@/stores/chatStore";
 import SaveExportView from "@/pages/SaveExportView.vue";
+import SplashScreenView from "@/pages/SplashScreenView.vue";
 import {
   configureChatPersistenceClient,
   resetChatPersistenceClient,
@@ -24,6 +25,29 @@ import { VariableEngine } from "@/engine/variableEngine";
 import type { FullSaveExportV1 } from "@/persistence/exportSave";
 import { importFullSaveToSlot } from "@/persistence/importSave";
 
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+function expectSaveActionsLocked() {
+  for (const name of ["加载最近快照", "恢复此槽位", "导出完整备份", "导入到槽位", "删除槽位", "重命名", "导出槽位 JSON", "返回主游戏"]) {
+    for (const button of screen.queryAllByRole("button", { name })) {
+      expect(button).toBeDisabled();
+    }
+  }
+  const fileInput = screen.queryByLabelText("导入完整备份 JSON");
+  if (fileInput) expect(fileInput).toBeDisabled();
+}
+
+function spyOnConfirmation() {
+  const dialog = useGameDialog();
+  const confirm = vi.fn(dialog.confirm);
+  vi.spyOn(gameDialog, "useGameDialog").mockReturnValue({ ...dialog, confirm });
+  return confirm;
+}
+
 describe("SaveExportView", () => {
   beforeEach(() => {
     resetChatPersistenceClient();
@@ -31,6 +55,7 @@ describe("SaveExportView", () => {
   });
 
   afterEach(() => {
+    useGameDialog().handleCancel();
     resetChatPersistenceClient();
     vi.restoreAllMocks();
   });
@@ -48,6 +73,37 @@ describe("SaveExportView", () => {
     expect(
       screen.getByRole("button", { name: "导出完整备份" }),
     ).toBeDisabled();
+  });
+
+  it("keeps the title and dismiss controls locked until a load settles", async () => {
+    const client = new DbWorkerClient(createInProcessDbWorkerEndpoint(createDbWorkerRuntime()));
+    await client.initialize();
+    configureChatPersistenceClient(client);
+    const pinia = createPinia();
+    const gate = deferred();
+    vi.spyOn(useSessionStore(pinia), "rollbackToLatestIdleCheckpoint").mockImplementation(async () => {
+      await gate.promise;
+      throw new Error("测试：无法读取快照");
+    });
+    render(SplashScreenView, { global: { plugins: [pinia, router] } });
+    const opener = screen.getByRole("button", { name: "载入存档" });
+    await fireEvent.click(opener);
+    const dialog = screen.getByRole("dialog", { name: "载入存档" });
+    const close = screen.getByRole("button", { name: "关闭" });
+    expect(opener.closest("main")).toHaveAttribute("inert");
+    await fireEvent.click(screen.getByRole("button", { name: "加载最近快照" }));
+    expect(close).toBeDisabled();
+    useGameDialog().handleConfirm();
+    await screen.findByText("正在载入最近快照…");
+    await fireEvent.click(dialog.parentElement!);
+    await fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(dialog).toBeInTheDocument();
+    gate.resolve();
+    await screen.findByRole("alert");
+    expect(close).toBeEnabled();
+    await fireEvent.click(close);
+    expect(dialog).not.toBeInTheDocument();
+    expect(opener.closest("main")).not.toHaveAttribute("inert");
   });
 
   it("creates a full save export and triggers a JSON file download", async () => {
@@ -366,10 +422,24 @@ describe("SaveExportView", () => {
       now: () => "2026-05-25T11:03:00.000Z",
     });
 
-    if (failReload) {
-      vi.spyOn(useSessionStore(pinia), "reloadCommittedCheckpointSnapshot").mockRejectedValueOnce(new Error("read failed"));
-    }
-    render(SaveExportView, {
+    const historyGate = deferred();
+    const stateGate = deferred();
+    const chat = useChatStore(pinia);
+    const refreshMessages = chat.refreshMessages.bind(chat);
+    const refresh = vi.spyOn(chat, "refreshMessages").mockImplementation(async (options) => {
+      await historyGate.promise;
+      return refreshMessages(options);
+    });
+    const session = useSessionStore(pinia);
+    const reloadSnapshot = session.reloadCommittedCheckpointSnapshot.bind(session);
+    const reload = vi.spyOn(session, "reloadCommittedCheckpointSnapshot").mockImplementation(async (...args) => {
+      await stateGate.promise;
+      if (failReload) throw new Error("read failed");
+      return reloadSnapshot(...args);
+    });
+    const confirm = spyOnConfirmation();
+    const restore = vi.spyOn(client, "getSaveSlotById");
+    const { emitted } = render(SaveExportView, {
       global: {
         plugins: [pinia, router],
       },
@@ -377,16 +447,40 @@ describe("SaveExportView", () => {
 
     await screen.findByText("restore-slot.json");
     const historyEpoch = useChatStore(pinia).historyEpoch;
-    await fireEvent.click(screen.getByRole("button", { name: "恢复此槽位" }));
+    const restoreButton = screen.getByRole("button", { name: "恢复此槽位" });
+    await fireEvent.click(restoreButton);
+    expectSaveActionsLocked();
+    expect(screen.queryByText("正在恢复存档…")).not.toBeInTheDocument();
+    await fireEvent.click(restoreButton);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(restore).not.toHaveBeenCalled();
+    useGameDialog().handleCancel();
+    await waitFor(() => expect(restoreButton).toBeEnabled());
+    await fireEvent.click(restoreButton);
     useGameDialog().handleConfirm();
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole("status")).toHaveTextContent(/正在.*(?:恢复|加载|载入)/);
+    expectSaveActionsLocked();
+    expect(emitted().close).toBeUndefined();
+    historyGate.resolve();
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole("status")).toHaveTextContent(/正在.*(?:恢复|加载|载入)/);
+    expectSaveActionsLocked();
+    expect(emitted().close).toBeUndefined();
+    expect(restore).toHaveBeenCalledTimes(1);
+    expect(confirm).toHaveBeenCalledTimes(2);
+    stateGate.resolve();
 
     await waitFor(async () => {
       expect(await chatRepository.list()).toEqual(payload.data.chatMessages);
       expect(useChatStore(pinia).historyEpoch).toBe(historyEpoch + 1);
       if (failReload) {
-        expect(screen.getByText(/存档已恢复，但界面刷新失败/)).toBeInTheDocument();
+        expect(screen.getByRole("alert")).toHaveTextContent(/存档已恢复，但界面刷新失败/);
+        expect(screen.getByRole("button", { name: "恢复此槽位" })).toBeEnabled();
+        expect(emitted().close).toBeUndefined();
       } else {
         expect(screen.getByText(/已从槽位 slot-ui-restored 恢复到/)).toBeInTheDocument();
+        expect(emitted().close).toHaveLength(1);
       }
       await expect(worldInfoRepository.list()).resolves.toEqual(
         expect.arrayContaining([
@@ -400,6 +494,74 @@ describe("SaveExportView", () => {
           }),
         ]),
       );
+    });
+  });
+
+  it.each(["success", "rollback", "history"])("locks quick loading through history refresh and releases after completion or failure (%s)", async (outcome) => {
+    const client = new DbWorkerClient(
+      createInProcessDbWorkerEndpoint(createDbWorkerRuntime()),
+    );
+    await client.initialize();
+    configureChatPersistenceClient(client);
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const rollbackGate = deferred();
+    const historyGate = deferred();
+    const rollback = vi.spyOn(useSessionStore(pinia), "rollbackToLatestIdleCheckpoint")
+      .mockImplementation(async () => {
+        await rollbackGate.promise;
+        if (outcome === "rollback") throw new Error("rollback failed");
+      });
+    const chat = useChatStore(pinia);
+    const configure = vi.spyOn(chat, "configurePersistence").mockResolvedValue();
+    const refresh = vi.spyOn(chat, "refreshMessages").mockImplementation(async () => {
+      await historyGate.promise;
+      if (outcome === "history") throw new Error("history refresh failed");
+    });
+    const confirm = spyOnConfirmation();
+    const { emitted } = render(SaveExportView, { global: { plugins: [pinia, router] } });
+    const loadButton = screen.getByRole("button", { name: "加载最近快照" });
+    await fireEvent.click(loadButton);
+    expectSaveActionsLocked();
+    expect(screen.queryByText("正在恢复存档…")).not.toBeInTheDocument();
+    await fireEvent.click(loadButton);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(rollback).not.toHaveBeenCalled();
+    useGameDialog().handleCancel();
+    await waitFor(() => expect(loadButton).toBeEnabled());
+    expect(rollback).not.toHaveBeenCalled();
+
+    await fireEvent.click(loadButton);
+    useGameDialog().handleConfirm();
+    await waitFor(() => expect(rollback).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole("status")).toHaveTextContent(/正在.*(?:恢复|加载|载入)/);
+    expectSaveActionsLocked();
+    expect(emitted().close).toBeUndefined();
+    rollbackGate.resolve();
+    if (outcome === "rollback") {
+      await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("rollback failed"));
+      expect(screen.getByRole("button", { name: "加载最近快照" })).toBeEnabled();
+      expect(refresh).not.toHaveBeenCalled();
+      expect(emitted().close).toBeUndefined();
+      return;
+    }
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+    expect(configure).toHaveBeenCalledWith({ client });
+    expect(refresh).toHaveBeenCalledWith({ replaceHistory: true });
+    expect(screen.getByRole("status")).toHaveTextContent(/正在.*(?:恢复|加载|载入)/);
+    expectSaveActionsLocked();
+    expect(emitted().close).toBeUndefined();
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(rollback).toHaveBeenCalledTimes(1);
+    historyGate.resolve();
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "加载最近快照" })).toBeEnabled();
+      if (outcome === "history") {
+        expect(screen.getByRole("alert")).toHaveTextContent("存档已恢复，但界面刷新失败");
+        expect(emitted().close).toBeUndefined();
+      } else {
+        expect(emitted().close).toHaveLength(1);
+      }
     });
   });
 

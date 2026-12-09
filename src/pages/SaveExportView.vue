@@ -20,7 +20,7 @@ import { useBattleStore } from "@/stores/battleStore";
 import { useChatStore } from "@/stores/chatStore";
 import { useSessionStore } from "@/stores/sessionStore";
 import { useGameDialog } from "@/composables/useGameDialog";
-import { computed, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 
 defineProps<{ embedded?: boolean }>();
@@ -32,11 +32,12 @@ const battleStore = useBattleStore();
 const chatStore = useChatStore();
 const { confirm } = useGameDialog();
 const persistenceClient = getChatPersistenceClient();
-const isExporting = ref(false);
-const isImporting = ref(false);
-const isRestoringSlotId = ref<string | null>(null);
+const action = ref<"export" | "import" | "rename" | "delete" | "confirm-load" | "load" | null>(null);
+const busy = computed(() => action.value !== null);
+defineExpose({ busy });
+const loadTarget = ref("");
+const listingSlots = ref(true);
 const isDeletingSlotId = ref<string | null>(null);
-const isQuickLoading = ref(false);
 const selectedImportFile = ref<File | null>(null);
 const saveSlots = ref<SaveSlotRecord[]>([]);
 const lastExport = ref<{
@@ -56,19 +57,20 @@ const lastDelete = ref<{
   slotId: string;
 } | null>(null);
 const errorMessage = ref<string | null>(null);
-const canExport = computed(() => persistenceClient !== null && !isExporting.value);
-const canImport = computed(
-  () =>
-    persistenceClient !== null &&
-    selectedImportFile.value !== null &&
-    !isImporting.value,
-);
 
 onMounted(async () => {
-  await refreshSaveSlots();
+  try {
+    await refreshSaveSlots();
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : "存档列表读取失败。";
+  } finally {
+    listingSlots.value = false;
+  }
 });
 
-const returnToGame = () => emit("close");
+function returnToGame() {
+  if (!busy.value) emit("close");
+}
 
 function createDownload(fileName: string, jsonText: string) {
   const blob = new window.Blob([jsonText], {
@@ -114,11 +116,11 @@ async function readFileText(file: File): Promise<string> {
 }
 
 async function exportFullSave() {
-  if (!persistenceClient || isExporting.value) {
+  if (!persistenceClient || action.value) {
     return;
   }
 
-  isExporting.value = true;
+  action.value = "export";
   errorMessage.value = null;
 
   try {
@@ -149,43 +151,16 @@ async function exportFullSave() {
     errorMessage.value =
       error instanceof Error ? error.message : "完整备份导出失败。";
   } finally {
-    isExporting.value = false;
-  }
-}
-
-async function loadLatestSnapshot() {
-  if (!persistenceClient || isQuickLoading.value) {
-    return;
-  }
-
-  if (!(await confirm(
-    "加载最近快照会覆盖当前游戏进度。\n\n提示：建议定期导出完整备份以确保数据安全。\n\n是否继续？",
-  )))
-    return;
-
-  isQuickLoading.value = true;
-  errorMessage.value = null;
-
-  try {
-    await sessionStore.rollbackToLatestIdleCheckpoint();
-    await chatStore.configurePersistence({ client: persistenceClient });
-    await chatStore.refreshMessages({ replaceHistory: true });
-    emit("close");
-    router.push({ name: "game" });
-  } catch (error) {
-    errorMessage.value =
-      error instanceof Error ? error.message : "加载最近快照失败。";
-  } finally {
-    isQuickLoading.value = false;
+    action.value = null;
   }
 }
 
 async function importSelectedFullSave() {
-  if (!persistenceClient || !selectedImportFile.value || isImporting.value) {
+  if (!persistenceClient || !selectedImportFile.value || action.value) {
     return;
   }
 
-  isImporting.value = true;
+  action.value = "import";
   errorMessage.value = null;
   lastImport.value = null;
 
@@ -206,50 +181,49 @@ async function importSelectedFullSave() {
     errorMessage.value =
       error instanceof Error ? error.message : "完整备份导入失败。";
   } finally {
-    isImporting.value = false;
+    action.value = null;
   }
 }
 
-async function restoreSlot(slot: SaveSlotRecord) {
-  if (
-    !persistenceClient ||
-    isRestoringSlotId.value !== null ||
-    isDeletingSlotId.value !== null
-  ) {
-    return;
-  }
+async function loadSave(slot?: SaveSlotRecord) {
+  if (!persistenceClient || action.value || sessionStore.isStoryTurnRunning) return;
 
-  if (!(await confirm(
-    `恢复槽位 ${slot.label} 会覆盖当前游戏进度。是否继续？`,
-  )))
-    return;
-
-  isRestoringSlotId.value = slot.id;
-  errorMessage.value = null;
-  lastRestore.value = null;
-
+  const trigger = document.activeElement;
+  action.value = "confirm-load";
   let committed = false;
   try {
-    const result = await restoreFullSaveSlot({
-      client: persistenceClient,
-      slotId: slot.id,
-    });
+    const prompt = slot
+      ? `恢复槽位 ${slot.label} 会覆盖当前游戏进度。是否继续？`
+      : "加载最近快照会覆盖当前游戏进度。\n\n提示：建议定期导出完整备份以确保数据安全。\n\n是否继续？";
+    if (!(await confirm(prompt))) return;
+
+    loadTarget.value = slot ? `槽位「${slot.label}」` : "最近快照";
+    action.value = "load";
+    errorMessage.value = null;
+    lastRestore.value = null;
+    const restoredSlot = slot
+      ? await restoreFullSaveSlot({ client: persistenceClient, slotId: slot.id })
+      : null;
+    if (!restoredSlot) await sessionStore.rollbackToLatestIdleCheckpoint();
     committed = true;
     await chatStore.configurePersistence({ client: persistenceClient });
     await chatStore.refreshMessages({ replaceHistory: true });
-    await sessionStore.reloadCommittedCheckpointSnapshot(result.checkpoint, persistenceClient);
-    lastRestore.value = {
-      slotId: result.slotId,
-      checkpointId: result.checkpoint.id,
-    };
+    if (restoredSlot) {
+      const { slotId, checkpoint } = restoredSlot;
+      await sessionStore.reloadCommittedCheckpointSnapshot(checkpoint, persistenceClient);
+      lastRestore.value = { slotId, checkpointId: checkpoint.id };
+    }
+    if (router.currentRoute.value.name !== "game" && await router.push({ name: "game" })) {
+      throw new Error("无法进入主游戏。");
+    }
     emit("close");
-    router.push({ name: "game" });
   } catch (error) {
-    errorMessage.value =
-      committed ? "存档已恢复，但界面刷新失败。请刷新页面读取已保存的进度。" :
-      error instanceof Error ? error.message : "从槽位恢复失败。";
+    errorMessage.value = committed ? "存档已恢复，但界面刷新失败。请刷新页面读取已保存的进度。" :
+      error instanceof Error ? error.message : "载入存档失败。";
   } finally {
-    isRestoringSlotId.value = null;
+    action.value = null;
+    await nextTick();
+    if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus();
   }
 }
 
@@ -267,10 +241,11 @@ function cancelRenameSlot() {
 }
 
 async function confirmRenameSlot(slot: SaveSlotRecord) {
-  if (!persistenceClient || !renameInputValue.value.trim()) {
+  if (!persistenceClient || action.value || !renameInputValue.value.trim()) {
     return;
   }
 
+  action.value = "rename";
   try {
     await persistenceClient.renameSaveSlot({
       id: slot.id,
@@ -278,28 +253,20 @@ async function confirmRenameSlot(slot: SaveSlotRecord) {
     });
     await refreshSaveSlots();
   } finally {
+    action.value = null;
     isRenamingSlotId.value = null;
     renameInputValue.value = "";
   }
 }
 
 async function deleteSlot(slot: SaveSlotRecord) {
-  if (
-    !persistenceClient ||
-    isRestoringSlotId.value !== null ||
-    isDeletingSlotId.value !== null
-  ) {
-    return;
-  }
-
-  if (!(await confirm(`删除槽位 ${slot.label}。是否继续？`)))
-    return;
-
-  isDeletingSlotId.value = slot.id;
-  errorMessage.value = null;
-  lastDelete.value = null;
-
+  if (!persistenceClient || action.value) return;
+  action.value = "delete";
   try {
+    if (!(await confirm(`删除槽位 ${slot.label}。是否继续？`))) return;
+    isDeletingSlotId.value = slot.id;
+    errorMessage.value = null;
+    lastDelete.value = null;
     await persistenceClient.deleteSaveSlot(slot.id);
     await refreshSaveSlots();
     lastDelete.value = {
@@ -310,6 +277,7 @@ async function deleteSlot(slot: SaveSlotRecord) {
       error instanceof Error ? error.message : "删除槽位失败。";
   } finally {
     isDeletingSlotId.value = null;
+    action.value = null;
   }
 }
 
@@ -325,14 +293,14 @@ function exportSlot(slot: SaveSlotRecord) {
 <template>
   <main
     id="save-export-view"
-    class="save-export-view scrapbook-panel"
+    :class="action !== 'load' && 'save-export-view scrapbook-panel'"
     role="main"
   >
-    <div v-if="isQuickLoading" class="save-export-view__restoring">
-      <i class="fas fa-spinner fa-spin"></i>
-      <span>正在恢复存档…</span>
+    <div v-if="action === 'load'" class="save-export-view__restoring" role="status">
+      <i class="fas fa-spinner fa-spin" aria-hidden="true"></i>
+      <span>正在载入{{ loadTarget }}…</span>
     </div>
-    <section v-else class="save-export-view__panel">
+    <fieldset v-show="action !== 'load'" class="save-export-view__panel" :disabled="busy">
       <p class="eyebrow eyebrow--lime">Save Manager</p>
       <h1 class="section-heading--playful">存档管理</h1>
       <p class="hero-subtitle">
@@ -359,24 +327,25 @@ function exportSlot(slot: SaveSlotRecord) {
       <p v-if="errorMessage" class="hero-subtitle" role="alert">
         {{ errorMessage }}
       </p>
+      <p v-if="sessionStore.isStoryTurnRunning" class="hero-subtitle">本轮剧情结束后即可载入存档。</p>
       <div class="save-export-view__actions">
         <button
           id="save-export-full-backup"
           class="primary-cta"
           type="button"
-          :disabled="!canExport"
+          :disabled="!persistenceClient"
           @click="exportFullSave"
         >
-          {{ isExporting ? "导出中" : "导出完整备份" }}
+          {{ action === 'export' ? "导出中" : "导出完整备份" }}
         </button>
         <button
           id="save-load-latest-snapshot"
           class="secondary-cta"
           type="button"
-          :disabled="!persistenceClient || isQuickLoading"
-          @click="loadLatestSnapshot"
+          :disabled="!persistenceClient || sessionStore.isStoryTurnRunning"
+          @click="loadSave()"
         >
-          {{ isQuickLoading ? "加载中" : "加载最近快照" }}
+          加载最近快照
         </button>
         <p v-if="persistenceClient" class="hero-subtitle" style="opacity: 0.65; font-size: 0.8rem; margin-top: 2px;">
           提示：此功能加载最近自动保存的快照，建议定期导出完整备份
@@ -389,17 +358,17 @@ function exportSlot(slot: SaveSlotRecord) {
           aria-label="导入完整备份 JSON"
           type="file"
           accept="application/json,.json"
-          :disabled="!persistenceClient || isImporting"
+          :disabled="!persistenceClient"
           @change="onImportFileChanged"
         />
         <button
           id="save-import-full-backup"
           class="secondary-cta"
           type="button"
-          :disabled="!canImport"
+          :disabled="!persistenceClient || !selectedImportFile"
           @click="importSelectedFullSave"
         >
-          {{ isImporting ? "导入中" : "导入到槽位" }}
+          {{ action === 'import' ? "导入中" : "导入到槽位" }}
         </button>
         <button
           id="save-export-return-game"
@@ -413,7 +382,8 @@ function exportSlot(slot: SaveSlotRecord) {
 
       <section class="save-export-view__slots" aria-label="存档槽位">
         <h2 class="section-heading--playful">存档槽位</h2>
-        <p v-if="saveSlots.length === 0" class="hero-subtitle">
+        <p v-if="listingSlots" class="hero-subtitle" role="status">正在读取存档列表…</p>
+        <p v-else-if="saveSlots.length === 0 && !errorMessage" class="hero-subtitle">
           暂无导入槽位。
         </p>
         <article
@@ -461,10 +431,8 @@ function exportSlot(slot: SaveSlotRecord) {
             <button
               type="button"
               class="secondary-cta secondary-cta--warning"
-              :disabled="
-                isRestoringSlotId !== null || isDeletingSlotId !== null
-              "
-              @click="restoreSlot(slot)"
+              :disabled="sessionStore.isStoryTurnRunning"
+              @click="loadSave(slot)"
             >
               恢复此槽位
             </button>
@@ -479,9 +447,6 @@ function exportSlot(slot: SaveSlotRecord) {
             <button
               type="button"
               class="secondary-cta secondary-cta--warning"
-              :disabled="
-                isRestoringSlotId !== null || isDeletingSlotId !== null
-              "
               @click="deleteSlot(slot)"
             >
               {{ isDeletingSlotId === slot.id ? "删除中" : "删除槽位" }}
@@ -489,24 +454,29 @@ function exportSlot(slot: SaveSlotRecord) {
           </div>
         </article>
       </section>
-    </section>
+    </fieldset>
   </main>
 </template>
 
 <style lang="scss" scoped>
+.save-export-view__panel { border: 0; margin: 0; padding: 0; min-width: 0; }
 .save-export-view__restoring {
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 10px;
-  padding: 32px 16px;
-  border: 2px solid var(--mg-accent);
+  padding: 20px 12px;
+  border-inline-start: 3px solid var(--mg-accent);
   border-radius: var(--mg-radius-sm);
   background: var(--mg-surface-pink);
-  color: var(--mg-accent);
+  color: var(--mg-text);
   font-family: var(--mg-font-heading);
   font-size: 0.95rem;
   font-weight: 600;
-  animation: mg-fade-in 200ms ease;
+  overflow-wrap: anywhere;
+}
+.save-export-view__restoring i { color: var(--mg-accent); }
+@media (prefers-reduced-motion: reduce) {
+  .save-export-view__restoring i { animation: none; }
 }
 </style>

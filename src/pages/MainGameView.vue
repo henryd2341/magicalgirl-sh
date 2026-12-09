@@ -36,7 +36,7 @@ import SystemSettingsPanel from "@/ui/settings/SystemSettingsPanel.vue";
 import { storeToRefs } from "pinia";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import ApiSettingsView from "./ApiSettingsView.vue";
-import SaveExportView from "./SaveExportView.vue";
+import SaveManagerDialog from "@/ui/dialogs/SaveManagerDialog.vue";
 import SettingsView from "./SettingsView.vue";
 
 const chatStore = useChatStore();
@@ -51,6 +51,25 @@ const { pendingBattle, activeBattle } = storeToRefs(battleStore);
 const messagesElement = ref<HTMLElement | null>(null);
 const historyReady = ref(false);
 const hasInitialized = ref(false);
+const persistenceClient = getChatPersistenceClient();
+const historyError = ref(false);
+const historyBlocked = computed(() => !historyReady.value && (Boolean(persistenceClient) || historyError.value));
+
+async function initializeHistory() {
+  historyError.value = false;
+  try {
+    if (persistenceClient) {
+      await chatStore.configurePersistence({ client: persistenceClient });
+      await sessionStore.configurePersistence({ client: persistenceClient });
+      const recoveryResult = await sessionStore.recoverFromInterruptedCombat();
+      if (recoveryResult.recoveryMessage) void alert(recoveryResult.recoveryMessage);
+    }
+    await chatStore.refreshMessages();
+    historyReady.value = true;
+  } catch {
+    historyError.value = true;
+  }
+}
 
 // ── Responsive breakpoint detection ──
 const isMobile = ref(false);
@@ -242,17 +261,7 @@ onMounted(async () => {
 
   startTracking();
 
-  const persistenceClient = getChatPersistenceClient();
-  if (persistenceClient) {
-    await chatStore.configurePersistence({ client: persistenceClient });
-    await sessionStore.configurePersistence({ client: persistenceClient });
-    const recoveryResult = await sessionStore.recoverFromInterruptedCombat();
-    if (recoveryResult.recoveryMessage) {
-      void alert(recoveryResult.recoveryMessage);
-    }
-  }
-  await chatStore.refreshMessages();
-  historyReady.value = true;
+  await initializeHistory();
 });
 
 onUnmounted(() => {
@@ -264,7 +273,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <main id="main-game-view" class="mg-game" role="main">
+  <main id="main-game-view" class="mg-game" role="main" :inert="showSaveManage || historyBlocked || undefined" :aria-busy="historyBlocked && !historyError">
     <!-- ═══ Top Bar ═══ -->
     <GameTopBar
       :training-disabled="trainingDisabled"
@@ -532,21 +541,6 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <div
-      v-if="showSaveManage"
-      class="mg-modal-overlay"
-      @click.self="showSaveManage = false"
-    >
-      <div class="mg-modal-card mg-modal-card--wide">
-        <button class="mg-modal__close" aria-label="关闭" @click="showSaveManage = false">
-          <i class="fas fa-times"></i>
-        </button>
-        <h2 class="mg-modal__title">存档管理</h2>
-        <div class="mg-modal__body mg-scroll">
-          <SaveExportView :embedded="true" @close="showSaveManage = false" />
-        </div>
-      </div>
-    </div>
 
     <!-- System Settings Modal -->
     <div
@@ -565,6 +559,19 @@ onUnmounted(() => {
       </div>
     </div>
   </main>
+  <div v-if="historyBlocked" class="mg-modal-overlay">
+    <section class="mg-modal-card" aria-labelledby="game-load-title">
+      <h2 id="game-load-title" class="mg-modal__title">{{ historyError ? '读取未完成' : '正在载入存档' }}</h2>
+      <div class="mg-modal__body" :role="historyError ? 'alert' : 'status'">
+        <p>{{ historyError ? '暂时无法读取游戏记录，请重试。' : '正在恢复游戏状态和对话记录，请稍候。' }}</p>
+        <template v-if="historyError">
+          <button class="mg-btn mg-btn--primary" type="button" @click="historyError && initializeHistory()">重新读取</button>
+          <RouterLink class="mg-btn mg-btn--ghost" :to="{ name: 'title' }">返回标题</RouterLink>
+        </template>
+      </div>
+    </section>
+  </div>
+  <SaveManagerDialog v-if="showSaveManage" title="存档管理" @close="showSaveManage = false" />
 </template>
 
 <style lang="scss" scoped>
@@ -579,6 +586,7 @@ onUnmounted(() => {
   overflow: hidden;
   background: transparent;
 }
+.mg-game[inert] { isolation: isolate; }
 .mg-game__center {
   display: flex;
   position: relative;
