@@ -1,9 +1,8 @@
-/* eslint-disable no-undef */
-
 import ChatInputBox from "@/ui/chat/ChatInputBox.vue";
 import ChatMessageList from "@/ui/chat/ChatMessageList.vue";
 import FailedDraftActions from "@/ui/chat/FailedDraftActions.vue";
-import { render, screen } from "@testing-library/vue";
+import { useSkillStore } from "@/stores/skillStore";
+import { fireEvent, render, screen } from "@testing-library/vue";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -89,6 +88,68 @@ describe("FailedDraftActions", () => {
 });
 
 describe("ChatInputBox", () => {
+  function renderSkillInput() {
+    const skills = useSkillStore();
+    const metadata = [
+      { name: "story-first", description: "优先推进剧情", enabled: true },
+      { name: "我的 Skill", description: "调查笔记", enabled: true },
+      { name: "hidden", description: "不可选", enabled: false },
+    ];
+    skills.skills = metadata.map(skill => ({
+      ...skill, id: skill.name, source: "user", content: "", createdAt: "", updatedAt: "",
+    }));
+    const view = render(ChatInputBox);
+    return { ...view, input: screen.getByRole<HTMLTextAreaElement>("textbox", { name: "故事输入框" }) };
+  }
+
+  it("chooses an enabled skill with the keyboard and sends only on explicit submit", async () => {
+    const { input, emitted } = renderSkillInput();
+    await fireEvent.update(input, "/");
+    expect(screen.getAllByRole("option")).toHaveLength(2);
+    await fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(input).toHaveAttribute("aria-activedescendant", screen.getByRole("option", { selected: true }).id);
+    await fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    expect(input).toHaveValue("/");
+    await fireEvent.keyDown(input, { key: "Enter" });
+    expect(input).toHaveValue("/我的 Skill ");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(emitted().submitMessage).toBeUndefined();
+    await fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+    expect(emitted().submitMessage).toEqual([["/我的 Skill"]]);
+  });
+
+  it("filters by description and inserts at the caret without dropping the surrounding draft", async () => {
+    const { input } = renderSkillInput();
+    input.value = "继续，/剧情 去城堡";
+    input.setSelectionRange(6, 6);
+    await fireEvent.input(input);
+    const choice = screen.getByRole("option");
+    expect(choice).toHaveTextContent("/story-first");
+    await fireEvent.click(choice);
+    expect(input).toHaveValue("继续，/story-first 去城堡");
+    expect(input.selectionStart).toBe("继续，/story-first ".length);
+    expect(input).toHaveFocus();
+  });
+
+  it("keeps URLs and dismissed, blurred or disabled drafts out of the menu", async () => {
+    const { input, rerender } = renderSkillInput();
+    await fireEvent.update(input, "https://example.com/");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    await fireEvent.update(input, "/不存在");
+    expect(screen.getByRole("status")).toHaveTextContent("没有匹配");
+    await fireEvent.keyDown(input, { key: "Escape" });
+    expect(input).toHaveValue("/不存在");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    await fireEvent.update(input, "/STORY");
+    expect(screen.getByRole("option")).toHaveTextContent("/story-first");
+    await fireEvent.blur(input);
+    expect(screen.queryByRole("listbox")).toBeNull();
+    await fireEvent.update(input, "/");
+    await rerender({ disabled: true });
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(input).toBeDisabled();
+  });
+
   it("submits trimmed user input and clears the field through internal form controls", async () => {
     const onSubmit = vi.fn();
     render(ChatInputBox, {

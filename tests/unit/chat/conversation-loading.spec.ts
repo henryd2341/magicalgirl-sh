@@ -56,6 +56,18 @@ afterEach(() => {
 });
 
 describe('actual request elapsed time', () => {
+  it('keeps decoration and the ticking clock out of the live status', async () => {
+    const view = render(ConversationLoading, { props: { startedAt: Date.now() - 61000 } });
+    expect(screen.getByRole('status')).toHaveTextContent(/^正在生成回复$/);
+    expect(screen.getByText('✦')).toHaveAttribute('aria-hidden', 'true');
+    expect(screen.getByText('已用时 01:01')).toHaveAttribute('aria-live', 'off');
+    await view.rerender({ startedAt: Date.now() });
+    expect(screen.getByText('已用时 00:00')).toBeInTheDocument();
+    expect(vi.getTimerCount()).toBe(1);
+    view.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('disables story input during error recovery', () => {
     const session = useSessionStore();
     session.snapshot.sessionState = 'ERROR_RECOVERY';
