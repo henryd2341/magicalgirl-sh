@@ -7,7 +7,7 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
-  submitMessage: [content: string];
+  submitMessage: [content: string, accept: () => void];
 }>();
 
 const draft = ref("");
@@ -82,9 +82,11 @@ function submitDraft(): void {
     return;
   }
 
-  emit("submitMessage", trimmed);
+  const submittedDraft = draft.value;
+  emit("submitMessage", trimmed, () => {
+    if (draft.value === submittedDraft) draft.value = "";
+  });
   closeMenu();
-  draft.value = "";
 }
 </script>
 

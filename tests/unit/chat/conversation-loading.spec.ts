@@ -17,6 +17,8 @@ import * as checkpointRestore from '@/persistence/checkpointRestore';
 import { VariableEngine } from '@/engine/variableEngine';
 import { DbRuntimeSnapshotRepository } from '@/persistence/repositories/runtimeSnapshotRepository';
 import { createDbWorkerRuntime } from '@/workers/db.worker';
+import { getProviderSettingsRepository, createConfiguredProviderClient } from '@/orchestrator/providerSettings';
+import PostCombatPanel from '@/ui/session/PostCombatPanel.vue';
 
 const pending = vi.hoisted(() => ({ wait: Promise.resolve(), error: '' }));
 vi.mock('@/orchestrator/providerSettings', async importOriginal => ({
@@ -249,4 +251,97 @@ describe('actual request elapsed time', () => {
     expect(session.storyTurnStartedAt).toBeNull();
     expect(session.isStoryTurnRunning).toBe(false);
   });
+  async function useOfflineRemoteProvider() {
+    const repo = getProviderSettingsRepository();
+    const profile = await repo.getActiveProfile();
+    vi.spyOn(repo, 'getActiveProfile').mockResolvedValue({
+      ...profile, kind: 'openai-compatible', baseURL: 'https://api.example.com/v1',
+    });
+    return vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+  }
+
+  it('still clears an accepted online draft when the provider later fails', async () => {
+    pending.error = 'stream';
+    render(GameInputDock);
+    const input = screen.getByRole('textbox');
+    await fireEvent.update(input, '已经接受的请求');
+    await fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(input).toHaveValue('');
+    expect(useChatStore().messages.some(message => message.failed)).toBe(true);
+  });
+
+  it('retains an offline draft and sends it after reconnection', async () => {
+    const online = await useOfflineRemoteProvider();
+    const chat = useChatStore();
+    render(GameInputDock);
+    const input = screen.getByRole('textbox');
+    await fireEvent.update(input, '  保留草稿  ');
+    await fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(input).toHaveValue('  保留草稿  ');
+    expect(screen.getByRole('alert')).toHaveTextContent('离线状态，远程 AI 需要联网');
+    expect(chat.messages).toEqual([]);
+    online.mockReturnValue(true);
+    await fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(input).toHaveValue('');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(chat.messages.some(message => message.content === '保留草稿')).toBe(true);
+  });
+
+  it.each(['assistant', 'user', 'post-combat'])('blocks offline %s before recovery or history writes', async route => {
+    const client = new DbWorkerClient(createInProcessDbWorkerEndpoint(createDbWorkerRuntime()));
+    await client.initialize();
+    configureChatPersistenceClient(client);
+    if (route === 'post-combat') {
+      await new DbRuntimeSnapshotRepository(client).saveCurrent({
+        id: 'current', updatedAt: 'now',
+        sessionSnapshot: { sessionState: 'POST_COMBAT_READY', pipelineState: null, activeRequestId: null },
+        pendingBattle: null, activeBattle: null,
+      });
+    }
+    const chat = useChatStore();
+    const session = useSessionStore();
+    await chat.configurePersistence({ client });
+    await session.configurePersistence({ client });
+    if (route !== 'post-combat') await session.runStoryTurn('保留历史');
+    const before = await chat.getActiveChatRuntime().repository.list();
+    const checkpoints = await new DbCheckpointRepository(client).list();
+    const snapshot = { ...session.snapshot };
+    const restore = vi.spyOn(checkpointRestore, 'commitCheckpointRestore');
+    const online = await useOfflineRemoteProvider();
+    const id = chat.messages.find(message => message.role === route)?.id;
+    const run = () => route === 'post-combat' ? session.continuePostCombatStory() : session.retryFromMessage(id!);
+    await expect(run()).rejects.toThrow('离线状态');
+    expect(restore).not.toHaveBeenCalled();
+    expect(await chat.getActiveChatRuntime().repository.list()).toEqual(before);
+    expect(await new DbCheckpointRepository(client).list()).toEqual(checkpoints);
+    expect(session.snapshot).toEqual(snapshot);
+    expect(session.isStoryTurnRunning).toBe(false);
+    if (route === 'post-combat') {
+      render(PostCombatPanel);
+      await fireEvent.click(screen.getByRole('button', { name: '继续剧情' }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(screen.getByRole('alert')).toHaveTextContent('离线状态');
+    }
+    online.mockReturnValue(true);
+    await run();
+    expect(session.snapshot.sessionState).toBe('IDLE');
+  });
+
+  it.each(['fake', 'http://localhost:11434/v1', 'http://127.0.0.1:8080/v1', 'http://[::1]:8080/v1'])('does not block offline local provider %s', async provider => {
+    const repo = getProviderSettingsRepository();
+    const profile = await repo.getActiveProfile();
+    vi.spyOn(repo, 'getActiveProfile').mockResolvedValue({
+      ...profile, kind: provider === 'fake' ? 'fake' : 'openai-compatible', baseURL: provider,
+    });
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    const accept = vi.fn();
+    const result = await useSessionStore().runStoryTurn('本地请求', accept);
+    expect(result.ok).toBe(true);
+    expect(accept).toHaveBeenCalledOnce();
+    expect(createConfiguredProviderClient).toHaveBeenCalled();
+  });
+
 });

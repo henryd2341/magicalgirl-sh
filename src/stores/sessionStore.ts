@@ -1279,6 +1279,14 @@ export const useSessionStore = defineStore("session", () => {
     assistantMessageId: string;
     preRequestState?: CheckpointSnapshotRecord["sessionSnapshot"]["sessionState"];
   }): Promise<OrchestratorService> {
+    if (navigator.onLine === false) {
+      const profile = await getProviderSettingsRepository().getActiveProfile();
+      // Loopback providers and the built-in demo can still work without internet.
+      const local = /^https?:\/\/(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::\d+)?(?:\/|$)/i.test(profile.baseURL);
+      if (profile.kind !== "fake" && !local) {
+        throw new Error("当前处于离线状态，远程 AI 需要联网。请恢复网络后重试；本地存档和聊天历史仍可使用。");
+      }
+    }
     const chatStore = useChatStore();
     const chatRuntime = chatStore.getActiveChatRuntime();
     const preRequestState = options.preRequestState ?? snapshot.value.sessionState;
@@ -1555,7 +1563,7 @@ export const useSessionStore = defineStore("session", () => {
     void maybeSummarizeHistory();
   }
 
-  async function runStoryTurn(userInput: string) {
+  async function runStoryTurn(userInput: string, onAccepted?: () => void) {
     beginStoryTurn();
 
     try {
@@ -1565,6 +1573,7 @@ export const useSessionStore = defineStore("session", () => {
         assistantMessageId: createStoryTurnId("msg-story-assistant"),
       });
 
+      onAccepted?.();
       const result = await orchestratorService.runUserTurn({
         userInput,
         userVisible: true,

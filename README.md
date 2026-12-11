@@ -146,6 +146,19 @@ pnpm lint
 
 > **Prerequisites:** Node.js ≥ 18, pnpm ≥ 8
 
+### Install and use offline
+
+Open the deployed game over HTTPS while online. Enter the title screen and wait for **「离线资源已就绪」**. Use the browser's **Install app** command, or **Share → Add to Home Screen** in iOS Safari. You can also reopen the same URL offline without installing.
+
+- **Available offline:** launch the game and restore local save slots. The offline download includes the game code, fonts, database workers and WASM. Large illustrations are cached as viewed, not downloaded at install time; unseen artwork may be unavailable. Music is not part of the offline download.
+- **Needs a connection:** new story turns, retries and post-battle continuations using a remote AI provider. Reconnect to send your draft.
+- **Protect your progress:** offline resources and save data are separate. Clearing site data can remove both. Use **存档 → 导出完整备份** before changing devices or browser profiles; import the backup if an installed copy opens with no slots.
+- **Updates:** a new offline version waits for the old game windows/tabs to close rather than reloading a running session.
+
+For a local PWA trial, run `pnpm build` followed by `pnpm exec vite preview --port 4174 --strictPort`. Use the same localhost address and port when reopening it. Keep this trial separate from the dev server on 4173: a production service worker on the dev origin could serve a cached build instead of your edits. Development mode does not register one.
+
+Run `pnpm test:pwa` for the production offline save/restore smoke test (Playwright Chromium; set `PWA_BROWSER_CHANNEL=msedge` to use installed Edge). When hosting the build, serve it from the origin root and keep the COOP/COEP headers from `vercel.json` on the HTML and worker responses so SQLite can reopen its persistent database.
+
 ## 「 Architecture at a Glance 」
 
 ```

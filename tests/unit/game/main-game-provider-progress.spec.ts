@@ -17,6 +17,8 @@ import {
 } from "@/persistence/dbClient";
 import { router } from "@/router";
 import { createDbWorkerRuntime } from "@/workers/db.worker";
+import { DbRuntimeSnapshotRepository } from "@/persistence/repositories/runtimeSnapshotRepository";
+import { getProviderSettingsRepository } from "@/orchestrator/providerSettings";
 import { fireEvent, render, screen, waitFor } from "@testing-library/vue";
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -72,6 +74,48 @@ describe("MainGameView provider progress feedback", () => {
   afterEach(() => {
     resetChatPersistenceClient();
     providerMocks.deferred = null;
+    vi.restoreAllMocks();
+  });
+
+  it("keeps the post-combat offline error mounted and continues with progress after reconnecting", async () => {
+    const client = new DbWorkerClient(createInProcessDbWorkerEndpoint(createDbWorkerRuntime()));
+    await client.initialize();
+    configureChatPersistenceClient(client);
+    await new DbRuntimeSnapshotRepository(client).saveCurrent({
+      id: "current", updatedAt: "now",
+      sessionSnapshot: { sessionState: "POST_COMBAT_READY", pipelineState: null, activeRequestId: null },
+      pendingBattle: null, activeBattle: null,
+    });
+    const repo = getProviderSettingsRepository();
+    const profile = await repo.getActiveProfile();
+    vi.spyOn(repo, "getActiveProfile").mockResolvedValue({
+      ...profile, kind: "openai-compatible", baseURL: "https://api.example.com/v1",
+    });
+    const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    await router.push("/game");
+    await router.isReady();
+    const { default: MainGameView } = await import("@/pages/MainGameView.vue");
+    render(MainGameView, { global: { plugins: [pinia, router] } });
+    await waitFor(() => expect(screen.getByRole("region", { name: "消息列表" })).toHaveAttribute("aria-busy", "false"));
+
+    await fireEvent.click(screen.getByRole("button", { name: "继续剧情" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("离线状态，远程 AI 需要联网");
+    expect(screen.getByRole("button", { name: "继续剧情" })).toBeEnabled();
+
+    online.mockReturnValue(true);
+    await fireEvent.click(screen.getByRole("button", { name: "继续剧情" }));
+    expect(await screen.findByText("正在生成回复")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "继续剧情" })).toBeDisabled();
+    expect(screen.queryByRole("alert")).toBeNull();
+    providerMocks.deferred?.resolve();
+    expect(await screen.findByText("收到讯号，叙事继续。")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "继续剧情" })).toBeNull();
+      expect(screen.queryByText("正在生成回复")).toBeNull();
+      expect(screen.getByRole("button", { name: "发送" })).toBeEnabled();
+    });
   });
 
   it("shows the submitted user message and locks input while provider streaming is pending", async () => {

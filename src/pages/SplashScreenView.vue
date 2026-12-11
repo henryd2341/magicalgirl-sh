@@ -6,6 +6,7 @@ import ApiSettingsView from "./ApiSettingsView.vue";
 import SaveManagerDialog from "@/ui/dialogs/SaveManagerDialog.vue";
 import SettingsView from "./SettingsView.vue";
 import SystemSettingsPanel from "@/ui/settings/SystemSettingsPanel.vue";
+import { offlinePreparation } from "@/app/pwaRuntime";
 
 const { deco } = useThemeDeco();
 
@@ -57,6 +58,12 @@ function navigateTo(routeName: string) {
       <div v-if="deco.splashKaomoji.length" class="mg-splash__kaomoji" aria-hidden="true">
         <span v-for="(d, i) in deco.splashKaomoji" :key="i">{{ d }}</span>
       </div>
+      <p v-if="offlinePreparation !== 'idle'" class="mg-splash__offline" role="status">
+        <template v-if="offlinePreparation === 'ready'">离线资源已就绪 · 远程 AI 需联网</template>
+        <template v-else-if="offlinePreparation === 'preparing'">正在准备离线资源，可继续游戏…</template>
+        <template v-else-if="offlinePreparation === 'failed'">离线资源准备失败。可继续游戏，联网后重新打开即可重试。</template>
+        <template v-else>当前浏览器不支持离线使用。</template>
+      </p>
     </section>
 
     <!-- ── Menu Buttons ── -->
@@ -188,6 +195,7 @@ function navigateTo(routeName: string) {
 .mg-splash__subtitle  { max-width: 560px; margin: 0 auto; font-size: var(--mg-font-base); line-height: var(--mg-leading-relaxed); color: var(--mg-text-secondary); }
 .mg-splash__kaomoji   { display: flex; gap: var(--mg-space-md); align-items: center; justify-content: center; margin-top: var(--mg-space-md); font-size: var(--mg-font-sm); color: var(--mg-text-muted); opacity: 0.6; flex-wrap: wrap; user-select: none; }
 .mg-splash__version   { margin-top: var(--mg-space-xl); font-size: 0.75rem; color: var(--mg-text-muted); }
+.mg-splash__offline   { max-width: 360px; margin: var(--mg-space-sm) auto 0; font-size: var(--mg-font-sm); line-height: var(--mg-leading-relaxed); color: var(--mg-text-secondary); }
 
 .mg-splash__menu {
   display: flex; flex-direction: column;

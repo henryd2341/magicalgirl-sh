@@ -115,7 +115,7 @@ describe("ChatInputBox", () => {
     expect(screen.queryByRole("listbox")).toBeNull();
     expect(emitted().submitMessage).toBeUndefined();
     await fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
-    expect(emitted().submitMessage).toEqual([["/我的 Skill"]]);
+    expect(emitted().submitMessage).toEqual([["/我的 Skill", expect.any(Function)]]);
   });
 
   it("filters by description and inserts at the caret without dropping the surrounding draft", async () => {
@@ -151,7 +151,7 @@ describe("ChatInputBox", () => {
   });
 
   it("submits trimmed user input and clears the field through internal form controls", async () => {
-    const onSubmit = vi.fn();
+    const onSubmit = vi.fn((_content: string, accept: () => void) => accept());
     render(ChatInputBox, {
       props: {
         disabled: false,
@@ -171,7 +171,7 @@ describe("ChatInputBox", () => {
 
     await screen.getByRole("button", { name: "发送" }).click();
 
-    expect(onSubmit).toHaveBeenCalledWith("帮我继续这段对话。");
+    expect(onSubmit).toHaveBeenCalledWith("帮我继续这段对话。", expect.any(Function));
     expect((textbox as HTMLTextAreaElement).value).toBe("");
   });
 });

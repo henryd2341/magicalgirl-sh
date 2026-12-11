@@ -7,11 +7,13 @@ import { skillRegistry } from "./orchestrator/skillRegistry";
 import { useSkillStore } from "./stores/skillStore";
 import { registerChallengeBossProfiles } from "./engine/battle/boss/profiles/registerChallengeBossProfiles";
 import { handleHiddenChallengeDownload } from "./app/hiddenChallengeDownload";
+import { registerPwa } from "./app/pwaRuntime";
 import "./styles/index.scss";
 import "./styles/tailwind.css";
 import "@fortawesome/fontawesome-free/css/all.min.css";
 
 handleHiddenChallengeDownload();
+void registerPwa();
 
 const builtinSkillModules = import.meta.glob<string>(
   "./content/agentSkills/**/SKILL.md",

@@ -179,10 +179,7 @@ watch([() => snapshot.value.sessionState, pendingBattle], ([state, battle]) => {
 });
 
 const shouldShowPostCombatPanel = computed(() => {
-  return (
-    snapshot.value.sessionState === "POST_COMBAT_READY" &&
-    !sessionStore.isStoryTurnRunning
-  );
+  return snapshot.value.sessionState === "POST_COMBAT_READY";
 });
 
 // ── Debug battle (uses real formation + variable state) ──
